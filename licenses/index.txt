@@ -1,0 +1,26 @@
+# The open-source software otb is built with or loads, shown in Help > About.
+# file | name | version | license | home page | what otb uses it for | platform
+#   version: $fpc, $lazarus, $lua, $gtk are read when otb runs; * is the tag
+#   pinned in tools/build-treesitter.sh. platform: all, unix, windows, gtk2.
+# After a change here or in a text, run: python3 tools/licenses2inc.py
+fpc.txt | Free Pascal RTL and packages | $fpc | LGPL 2 with a static linking exception | https://www.freepascal.org | the compiler's run-time library, linked into otb | all
+lazarus.txt | Lazarus LCL and LazUtils | $lazarus | LGPL 2 with a static linking exception | https://www.lazarus-ide.org | windows, menus, dialogs, linked into otb | all
+synedit.txt | SynEdit (Lazarus) | $lazarus | MPL 1.1 or GPL 2 or later | https://wiki.lazarus.freepascal.org/SynEdit | the editing control, linked into otb | all
+sqlite.txt | SQLite | 3.54.1 | Public domain | https://sqlite.org | editing context, sessions and the tag database (linked into otb) | all
+lua.txt | Lua | $lua | MIT | https://www.lua.org | scripting, plugins and init.lua (shared library) | all
+gtk2.txt | GTK 2 | $gtk | LGPL 2.1 or later | https://www.gtk.org | the widget toolkit (shared library) | gtk2
+tree-sitter.txt | tree-sitter | * | MIT | https://tree-sitter.github.io | the outline's parser (shared library) | all
+tree-sitter-c.txt | tree-sitter-c | * | MIT | https://github.com/tree-sitter/tree-sitter-c | C grammar (clike plugin) | all
+tree-sitter-cpp.txt | tree-sitter-cpp | * | MIT | https://github.com/tree-sitter/tree-sitter-cpp | C++ grammar (clike plugin) | all
+tree-sitter-c-sharp.txt | tree-sitter-c-sharp | * | MIT | https://github.com/tree-sitter/tree-sitter-c-sharp | C# grammar (clike plugin) | all
+tree-sitter-java.txt | tree-sitter-java | * | MIT | https://github.com/tree-sitter/tree-sitter-java | Java grammar (clike plugin) | all
+tree-sitter-javascript.txt | tree-sitter-javascript | * | MIT | https://github.com/tree-sitter/tree-sitter-javascript | JavaScript grammar (clike plugin) | all
+tree-sitter-typescript.txt | tree-sitter-typescript | * | MIT | https://github.com/tree-sitter/tree-sitter-typescript | TypeScript and TSX grammars (clike plugin) | all
+tree-sitter-go.txt | tree-sitter-go | * | MIT | https://github.com/tree-sitter/tree-sitter-go | Go grammar (clike plugin) | all
+tree-sitter-rust.txt | tree-sitter-rust | * | MIT | https://github.com/tree-sitter/tree-sitter-rust | Rust grammar (clike plugin) | all
+tree-sitter-php.txt | tree-sitter-php | * | MIT | https://github.com/tree-sitter/tree-sitter-php | PHP grammar (clike plugin) | all
+tree-sitter-python.txt | tree-sitter-python | * | MIT | https://github.com/tree-sitter/tree-sitter-python | Python grammar (python plugin) | all
+tree-sitter-bash.txt | tree-sitter-bash | * | MIT | https://github.com/tree-sitter/tree-sitter-bash | shell grammar (shell plugin) | all
+tree-sitter-make.txt | tree-sitter-make | * | MIT | https://github.com/tree-sitter-grammars/tree-sitter-make | makefile grammar (shell plugin) | all
+tree-sitter-lua.txt | tree-sitter-lua | * | MIT | https://github.com/tree-sitter-grammars/tree-sitter-lua | Lua grammar (lua plugin) | all
+tree-sitter-pascal.txt | tree-sitter-pascal | * | MIT | https://github.com/Isopod/tree-sitter-pascal | Pascal grammar (pascal plugin) | all

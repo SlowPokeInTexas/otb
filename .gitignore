@@ -1,0 +1,23 @@
+# build output
+lib/
+otb
+otb.exe
+*.o
+*.ppu
+*.compiled
+# IDE session state and editor backups
+*.lps
+backup/*
+!backup/lua-before-native/
+ideas/
+.otb/
+localdeploy.sh
+# SQLite: compiled by tools/build-sqlite.sh (build.sh / build.cmd)
+third_party/sqlite/obj/
+sqlite3.dll
+# tree-sitter: sources fetched and libraries built by tools/build-treesitter.sh
+.ts-build/
+libtree-sitter.so
+libtree-sitter.dylib
+tree-sitter.dll
+plugins/*/grammars/

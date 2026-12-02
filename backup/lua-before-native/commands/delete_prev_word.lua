@@ -1,0 +1,1 @@
+ed.cmd("DeleteLastWord")

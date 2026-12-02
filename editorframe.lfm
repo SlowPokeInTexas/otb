@@ -1,0 +1,25 @@
+object EditorFrame: TEditorFrame
+  Left = 0
+  Height = 240
+  Top = 0
+  Width = 320
+  ClientHeight = 240
+  ClientWidth = 320
+  TabOrder = 0
+  DesignLeft = 0
+  DesignTop = 0
+  object TitlePanel: TPanel
+    Left = 0
+    Height = 20
+    Top = 0
+    Width = 320
+    Align = alTop
+    BevelOuter = bvNone
+    Caption = '<untitled>'
+    ParentBackground = False
+    ParentColor = False
+    ParentFont = False
+    TabOrder = 0
+    OnClick = TitlePanelClick
+  end
+end

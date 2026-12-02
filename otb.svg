@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- otb: "Ode to Brief". A Brief-blue editor window, a line of text
+       ending in Brief's block cursor, and a poet's quill writing it. -->
+  <defs>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a2fc8"/>
+      <stop offset="1" stop-color="#00067a"/>
+    </linearGradient>
+    <linearGradient id="feather" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#f6e7b0"/>
+      <stop offset="0.55" stop-color="#ffd75a"/>
+      <stop offset="1" stop-color="#e09a1c"/>
+    </linearGradient>
+    <clipPath id="tile">
+      <rect x="14" y="22" width="200" height="214" rx="30"/>
+    </clipPath>
+  </defs>
+
+  <!-- the window -->
+  <rect x="14" y="22" width="200" height="214" rx="30" fill="url(#screen)"/>
+  <g clip-path="url(#tile)">
+    <!-- title bar (the frame title colour) -->
+    <rect x="14" y="22" width="200" height="38" fill="#00a8a8"/>
+    <rect x="14" y="58" width="200" height="3" fill="#006a6a"/>
+    <!-- text lines -->
+    <g fill="#c8d0ff">
+      <rect x="36" y="82"  width="112" height="14" rx="7"/>
+      <rect x="54" y="110" width="128" height="14" rx="7"/>
+      <rect x="54" y="138" width="84"  height="14" rx="7"/>
+      <rect x="36" y="166" width="72"  height="14" rx="7"/>
+    </g>
+    <!-- Brief's block cursor -->
+    <rect x="116" y="162" width="20" height="24" fill="#ffff55"/>
+  </g>
+  <rect x="14" y="22" width="200" height="214" rx="30" fill="none" stroke="#000040" stroke-width="5"/>
+
+  <!-- the quill: nib at the cursor, feather sweeping out past the corner -->
+  <g transform="rotate(34 136 190)">
+    <!-- vane: broad on the left, narrow on the right, curling at the tip -->
+    <path d="M136 168
+             C 104 150, 96 96, 112 52
+             C 120 30, 134 14, 150 8
+             C 146 30, 152 70, 150 110
+             C 149 136, 144 156, 136 168 Z"
+          fill="url(#feather)" stroke="#6b3f00" stroke-width="4.5" stroke-linejoin="round"/>
+    <!-- notches -->
+    <path d="M110 84 l 10 6 M106 118 l 11 5 M149 64 l -8 6"
+          stroke="#6b3f00" stroke-width="4.5" stroke-linecap="round"/>
+    <!-- shaft -->
+    <path d="M136 180 C 136 120, 138 70, 148 14" fill="none"
+          stroke="#6b3f00" stroke-width="4.5" stroke-linecap="round"/>
+    <!-- nib -->
+    <path d="M129 174 L143 174 L136 200 Z" fill="#2a1d08" stroke="#2a1d08"
+          stroke-width="3" stroke-linejoin="round"/>
+  </g>
+</svg>

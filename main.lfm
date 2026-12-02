@@ -1,0 +1,112 @@
+object MainForm: TMainForm
+  Left = 53
+  Height = 600
+  Top = 252
+  Width = 900
+  Caption = 'OTB'
+  ClientHeight = 600
+  ClientWidth = 900
+  KeyPreview = True
+  LCLVersion = '4.8.0.0'
+  OnCloseQuery = FormCloseQuery
+  OnCreate = FormCreate
+  OnDestroy = FormDestroy
+  OnKeyDown = FormKeyDown
+  OnShow = FormShow
+  object WindowHost: TPanel
+    Left = 0
+    Height = 553
+    Top = 0
+    Width = 900
+    Align = alClient
+    BevelOuter = bvNone
+    TabOrder = 0
+    OnClick = WindowHostClick
+  end
+  object ZoomHost: TPanel
+    Left = 0
+    Height = 553
+    Top = 0
+    Width = 900
+    Align = alClient
+    BevelOuter = bvNone
+    TabOrder = 1
+    Visible = False
+    OnClick = ZoomHostClick
+  end
+  object HiddenHost: TPanel
+    Left = 0
+    Height = 10
+    Top = 0
+    Width = 10
+    BevelOuter = bvNone
+    TabOrder = 2
+    Visible = False
+  end
+  object MsgPanel: TPanel
+    Left = 0
+    Height = 24
+    Top = 553
+    Width = 900
+    Align = alBottom
+    BevelOuter = bvNone
+    ClientHeight = 24
+    ClientWidth = 900
+    TabOrder = 3
+    object PromptLabel: TLabel
+      Left = 4
+      Height = 24
+      Top = 0
+      Width = 1
+      Align = alLeft
+      BorderSpacing.Left = 4
+      Layout = tlCenter
+      ParentColor = False
+    end
+    object PromptEdit: TEdit
+      Left = 5
+      Height = 24
+      Top = 0
+      Width = 895
+      Align = alClient
+      TabOrder = 0
+      Visible = False
+      OnKeyDown = PromptEditKeyDown
+    end
+    object MsgLabel: TLabel
+      Left = 5
+      Height = 24
+      Top = 0
+      Width = 895
+      Align = alClient
+      Layout = tlCenter
+      ParentColor = False
+    end
+  end
+  object StatusBar: TStatusBar
+    Left = 0
+    Height = 23
+    Top = 577
+    Width = 900
+    Panels = <    
+      item
+        Width = 552
+      end    
+      item
+        Width = 160
+      end    
+      item
+        Width = 50
+      end    
+      item
+        Width = 60
+      end    
+      item
+        Width = 50
+      end    
+      item
+        Width = 180
+      end>
+    SimplePanel = False
+  end
+end
