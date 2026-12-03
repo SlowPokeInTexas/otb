@@ -331,7 +331,7 @@ var
   A: TTokenAttr;
 begin
   E := Ed;
-  P := Point(OptInt(L, 2, E.CaretX), OptInt(L, 1, CurLine) - Frm.Buffer.WinBase);
+  P := Point(OptInt(L, 2, E.CaretX), Frm.Buffer.AbsToWin(OptInt(L, 1, CurLine)));
   P := E.PhysicalToLogicalPos(P);
   if (E.Highlighter <> nil) and E.GetHighlighterAttriAtRowCol(P, Tok, A) and (A <> nil) then
   begin
@@ -633,8 +633,7 @@ end;
 
 function BufFolds(L: Plua_State; I: Integer): TFoldHighlighter;
 begin
-  Result := BufById(L, I).Folds;
-  if Result = nil then raise Exception.Create('no folding in a large file');
+  Result := BufById(L, I).FoldRules;
 end;
 
 { buf.folds(id) -> { {first=, last=}, ... } the marked fold regions }
@@ -712,11 +711,10 @@ var
 
 begin
   B := BufById(L, 1);
-  if B.Folds = nil then raise Exception.Create('no folding in a large file');
   if ArgIsNil(L, 2) then
   begin
-    B.Folds.Custom := False;
-    B.Folds.UseFilePatterns(B.FileName);
+    B.FoldRules.Custom := False;
+    B.FoldRules.UseFilePatterns(B.FileName);
     Exit(0);
   end;
   if lua_type(L, 2) <> LUA_TTABLE then
@@ -739,8 +737,8 @@ begin
       raise Exception.CreateFmt('pair %d needs a begin and an end expression', [N + 1]);
     Inc(N);
   end;
-  B.Folds.SetPairs(P);
-  B.Folds.Custom := True;
+  B.FoldRules.SetPairs(P);
+  B.FoldRules.Custom := True;
   Result := 0;
 end;
 
@@ -832,7 +830,6 @@ procedure SetRulesOf(B: TBuffer; const R: TFoldRules);
 var
   E: string;
 begin
-  if B.Folds = nil then raise Exception.Create('no folding in a large file');
   if B = CurBuffer then
   begin
     E := SetBufferFoldRules(R);
@@ -840,8 +837,8 @@ begin
   end
   else
   begin
-    B.Folds.SetRules(R);
-    B.Folds.StatesPending := True;
+    B.FoldRules.SetRules(R);
+    B.FoldRules.StatesPending := True;
   end;
 end;
 
@@ -887,8 +884,7 @@ var
   R: TFoldRules;
 begin
   B := BufById(L, 1);
-  if B.Folds = nil then raise Exception.Create('no folding in a large file');
-  R := B.Folds.GetRules;
+  R := B.FoldRules.GetRules;
   SetLength(R, Length(R) + 1);
   R[High(R)] := ReadFoldRule(L, 2);
   SetRulesOf(B, R);
@@ -904,8 +900,7 @@ var
   I: Integer;
 begin
   B := BufById(L, 1);
-  if B.Folds = nil then raise Exception.Create('no folding in a large file');
-  R := B.Folds.GetRules;
+  R := B.FoldRules.GetRules;
   I := ArgInt(L, 2) - 1;
   if (I < 0) or (I > High(R)) then raise Exception.CreateFmt('no fold rule %d', [I + 1]);
   Delete(R, I, 1);
@@ -922,8 +917,7 @@ var
   S: TFoldState;
 begin
   B := BufById(L, 1);
-  if B.Folds = nil then raise Exception.Create('no folding in a large file');
-  R := B.Folds.GetRules;
+  R := B.FoldRules.GetRules;
   I := ArgInt(L, 2) - 1;
   if (I < 0) or (I > High(R)) then raise Exception.CreateFmt('no fold rule %d', [I + 1]);
   if lua_type(L, 3) = LUA_TBOOLEAN then
@@ -950,7 +944,7 @@ function fold_suggest(L: Plua_State): Integer;
 var
   B, E: string;
 begin
-  SuggestFoldRegex(Ed.Lines, ArgInt(L, 1) - 1, ArgInt(L, 2) - 1,
+  SuggestForLines(ArgInt(L, 1), ArgInt(L, 2),
     TableBool(L, 3, 'indent', True), TableBool(L, 3, 'whole_line', False), B, E);
   PushStr(L, B);
   PushStr(L, E);

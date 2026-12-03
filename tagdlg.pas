@@ -207,6 +207,7 @@ begin
     P.Fill;
     P.Edit.SelectAll;
     P.Edit.OnChange := @P.EditChange;
+    PrepareModal(P.Form);
     Result := (P.Form.ShowModal = mrOK) and (P.List.ItemIndex >= 0);
     if Result then
     begin

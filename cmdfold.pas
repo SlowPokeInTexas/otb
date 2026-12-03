@@ -8,17 +8,21 @@ unit cmdfold;
   the rules dialog (folddlg.pas), fold_rule_add opens it on a new rule for
   the marked block, fold_rule_regex adds a regex rule made from the marked
   block without the dialog, fold_rules_apply folds the window as the rules
-  say, fold_rules_show lists them. }
+  say, fold_rules_show lists them.
+
+  In a large file the folds are the whole file's (bigfold.pas) and the
+  collapsed ones are the buffer's (every window on it shows them alike);
+  folding loads the window again without the collapsed lines. }
 
 {$mode objfpc}{$H+}
 
 interface
 
 uses
-  Classes, SysUtils, SynEdit, SynEditFoldedView, commands, edcore, editorframe,
+  Classes, SysUtils, Math, SynEdit, SynEditFoldedView, commands, edcore, editorframe,
   buffers, folding, cmdbrief;
 
-{ the buffer's fold points, or an error for a large file }
+{ the buffer's fold pairs and rules (a large file's too) }
 function CurFolds: TFoldHighlighter;
 { makes lines L1..L2 a manual fold region and folds it }
 procedure FoldLines(L1, L2: Int64);
@@ -38,6 +42,10 @@ function SetBufferFoldRules(const Rules: TFoldRules): string;
 { folds the current window as its buffer's rules say (Rule < 0: every
   rule); returns how many blocks were set }
 function ApplyFoldRules(Rule: Integer = -1): Integer;
+{ a begin / end pair for the block of lines L1..L2 (absolute, 1-based) of
+  the current buffer, as folding.SuggestFoldRegex }
+procedure SuggestForLines(L1, L2: Int64; KeepIndent, WholeLine: Boolean;
+  out BeginRe, EndRe: string);
 { adds a regex rule made from lines L1..L2 (1-based) and applies it;
   returns its index }
 function AddRegexRuleFromLines(L1, L2: Int64; KeepIndent, WholeLine: Boolean;
@@ -46,7 +54,7 @@ function AddRegexRuleFromLines(L1, L2: Int64; KeepIndent, WholeLine: Boolean;
 implementation
 
 uses
-  main, context, folddlg;
+  main, context, folddlg, bigfold;
 
 type
   TSynEditAccess = class(TSynEdit);
@@ -58,13 +66,114 @@ end;
 
 function CurFolds: TFoldHighlighter;
 begin
-  Result := CurBuffer.Folds;
-  if Result = nil then
-    Fail('No folding in a large file.');
+  Result := CurBuffer.FoldRules;
+end;
+
+{ ---- large files ---- }
+
+function IsBig: Boolean;
+begin
+  Result := CurBuffer.IsLarge and (CurBuffer.Big <> nil);
+end;
+
+{ the window's edits go into the document first: then absolute lines are
+  document lines, as the folds are }
+function BigFolds: TBigFolds;
+begin
+  CurBuffer.CommitWindow;
+  Result := CurBuffer.Big;
+end;
+
+{ the folds of the whole file, waiting for a scan still running }
+function ScannedBigFolds: TBigFolds;
+begin
+  Result := BigFolds;
+  if Result.Scanning or not Result.Scanned then
+  begin
+    Msg('Finding the folds...');
+    CurBuffer.FinishFoldScan;
+    Msg('');
+  end;
+end;
+
+procedure BigRefresh;
+begin
+  MainForm.RefreshLarge(CurBuffer);
+end;
+
+function BigFoldAt(Line: Int64): Boolean;
+var
+  G: TBigFolds;
+  I: Integer;
+  F: TBigFold;
+begin
+  G := ScannedBigFolds;
+  I := G.OpenAround(Line);
+  Result := I >= 0;
+  if not Result then Exit;
+  F := G.Fold(I);
+  G.Collapse(F.First, F.Last, False);
+  BigRefresh;
+end;
+
+function BigUnfoldAt(Line: Int64): Boolean;
+begin
+  Result := BigFolds.Expand(Line);
+  if Result then BigRefresh;
+end;
+
+{ how many blocks rule R folds }
+function RuleBlockCount(R: Integer): Integer;
+var
+  G: TBigFolds;
+  I: Integer;
+  Rl: TFoldRule;
+begin
+  if not IsBig then
+  begin
+    Rl := CurFolds.Rules[R];
+    if Rl.Kind = frLines then Exit(1);
+    Exit(Length(FindFoldBlocks(Ed.Lines, Rl.BeginRe, Rl.EndRe)));
+  end;
+  G := ScannedBigFolds;
+  Result := 0;
+  for I := 0 to G.Count - 1 do
+    if CurFolds.RuleOfFoldType(Pointer(G.Fold(I).Kind)) = R then Inc(Result);
+end;
+
+{ the first line of rule R's first block, or 0 }
+function RuleFirstLine(R: Integer): Int64;
+var
+  G: TBigFolds;
+  I: Integer;
+  Rl: TFoldRule;
+  B: TFoldBlocks;
+begin
+  Rl := CurFolds.Rules[R];
+  if Rl.Kind = frLines then Exit(Int64(Rl.First) + 1);
+  if not IsBig then
+  begin
+    B := FindFoldBlocks(Ed.Lines, Rl.BeginRe, Rl.EndRe);
+    if Length(B) = 0 then Exit(0);
+    Exit(B[0].First + 1);
+  end;
+  G := ScannedBigFolds;
+  for I := 0 to G.Count - 1 do
+    if CurFolds.RuleOfFoldType(Pointer(G.Fold(I).Kind)) = R then
+      Exit(G.Fold(I).First);
+  Result := 0;
 end;
 
 procedure FoldLines(L1, L2: Int64);
 begin
+  if IsBig then
+  begin
+    BigFolds;
+    CurFolds.AddManual(L1 - 1, L2 - 1);
+    CurBuffer.Big.Collapse(L1, L2, False);
+    BigRefresh;
+    Exit;
+  end;
   CurFolds.AddManual(L1 - 1, L2 - 1);
   FoldView.FoldAtTextIndex(L1 - 1, -1, 1, False, 1);
   if (CurLine > L1) and (CurLine <= L2) then MoveTo(L1, 1);
@@ -74,7 +183,7 @@ function FoldAt(Line: Int64): Boolean;
 var
   CY: Integer;
 begin
-  CurFolds;
+  if IsBig then Exit(BigFoldAt(Line));
   CY := FoldView.ExpandedLineForBlockAtLine(Line);
   Result := CY > 0;
   if not Result then Exit;
@@ -91,6 +200,17 @@ var
   I, N: Integer;
 begin
   Result := False;
+  if IsBig then
+  begin
+    // in the window: a gap hangs from the line (the window's edits are
+    // not in the document's lines yet)
+    if CurBuffer.ShowsLine(Line) then
+    begin
+      I := CurBuffer.GapAfter(CurBuffer.AbsToWin(Line));
+      Exit((I >= 0) and CurBuffer.Gap(I).Header);
+    end;
+    Exit(CurBuffer.Big.IsCollapsed(Line));
+  end;
   if CurBuffer.Folds = nil then Exit;
   N := FoldView.OpenFoldCount(Line - 1);
   for I := 0 to N - 1 do
@@ -99,7 +219,7 @@ end;
 
 function UnfoldAt(Line: Int64): Boolean;
 begin
-  CurFolds;
+  if IsBig then Exit(BigUnfoldAt(Line));
   Result := IsFoldedAt(Line);
   if Result then FoldView.UnFoldAtTextIndex(Line - 1);
 end;
@@ -114,7 +234,12 @@ end;
 
 procedure FoldEverything;
 begin
-  CurFolds;
+  if IsBig then
+  begin
+    ScannedBigFolds.CollapseAll;
+    BigRefresh;
+    Exit;
+  end;
   FoldView.FoldAll(0);
   if FoldView.FoldedAtTextIndex[CurLine - 1] then
     MoveTo(FoldView.ExpandedLineForBlockAtLine(CurLine), 1);
@@ -122,7 +247,12 @@ end;
 
 procedure UnfoldEverything;
 begin
-  CurFolds;
+  if IsBig then
+  begin
+    BigFolds.ExpandAll;
+    BigRefresh;
+    Exit;
+  end;
   FoldView.UnfoldAll;
 end;
 
@@ -146,6 +276,8 @@ procedure CaretOutOfFolds;
 var
   L: Integer;
 begin
+  // (a large file's window has no folded lines in it)
+  if IsBig then Exit;
   L := CurLine;
   if (L < 1) or not FoldView.FoldedAtTextIndex[L - 1] then Exit;
   // up to the nearest line still shown
@@ -167,7 +299,13 @@ end;
 
 function ApplyFoldRules(Rule: Integer): Integer;
 begin
-  CurFolds;
+  if IsBig then
+  begin
+    ScannedBigFolds;
+    Result := CurBuffer.ApplyBigRuleStates(Rule);
+    BigRefresh;
+    Exit;
+  end;
   Result := ApplyRuleStates(Ed, Rule);
   CaretOutOfFolds;
 end;
@@ -177,7 +315,18 @@ var
   St: string;
 begin
   Result := '';
-  CurFolds;
+  if IsBig then
+  begin
+    BigFolds;
+    try
+      CurFolds.SetRules(Rules);
+    except
+      on E: Exception do Exit(E.Message);
+    end;
+    ApplyFoldRules;
+    SaveRules;
+    Exit;
+  end;
   // the other folds stay as they are (reading the text again drops them)
   St := Ed.FoldState;
   try
@@ -194,6 +343,30 @@ begin
   SaveRules;
 end;
 
+procedure SuggestForLines(L1, L2: Int64; KeepIndent, WholeLine: Boolean;
+  out BeginRe, EndRe: string);
+var
+  Two: TStringList;
+  A, Z: Int64;
+begin
+  L1 := Max(1, L1);
+  L2 := Min(L2, LineCount);
+  // the first and last lines with something on them (a large file's
+  // window may hide the lines between: read only what is needed)
+  A := L1;
+  while (A < L2) and (A - L1 < 10000) and (Trim(LineText(A)) = '') do Inc(A);
+  Z := L2;
+  while (Z > A) and (L2 - Z < 10000) and (Trim(LineText(Z)) = '') do Dec(Z);
+  Two := TStringList.Create;
+  try
+    Two.Add(LineText(A));
+    Two.Add(LineText(Z));
+    SuggestFoldRegex(Two, 0, 1, KeepIndent, WholeLine, BeginRe, EndRe);
+  finally
+    Two.Free;
+  end;
+end;
+
 function AddRegexRuleFromLines(L1, L2: Int64; KeepIndent, WholeLine: Boolean;
   State: TFoldState): Integer;
 var
@@ -201,7 +374,7 @@ var
   B, E: string;
 begin
   if L2 <= L1 then Fail('Mark at least two lines to make a fold rule.');
-  SuggestFoldRegex(Ed.Lines, L1 - 1, L2 - 1, KeepIndent, WholeLine, B, E);
+  SuggestForLines(L1, L2, KeepIndent, WholeLine, B, E);
   R := NewFoldRule(frRegex);
   R.BeginRe := B;
   R.EndRe := E;
@@ -246,6 +419,12 @@ begin
   end;
   A := TRuleApplier.Create;
   try
+    if (L1 > 0) and IsBig then
+    begin
+      // the dialog reads the block from the window's lines
+      L1 := CurBuffer.AbsToWin(L1);
+      L2 := CurBuffer.AbsToWin(L2);
+    end;
     if FoldRulesDialog('Fold Rules - ' + CurBuffer.DisplayName, CurFolds, Ed.Lines,
       L1 - 1, L2 - 1, @A.Apply) then
     begin
@@ -348,7 +527,7 @@ begin
   I := AddRegexRuleFromLines(L1, L2, True, False, fsCollapsed);
   R := CurFolds.Rules[I];
   Msg(Format('Fold rule %d: %s .. %s (%d blocks)', [I + 1, R.BeginRe, R.EndRe,
-    Length(FindFoldBlocks(Ed.Lines, R.BeginRe, R.EndRe))]));
+    RuleBlockCount(I)]));
 end;
 
 procedure CmdFoldRulesApply;
@@ -368,7 +547,7 @@ var
   I, Pick: Integer;
   R: TFoldRule;
   S: string;
-  B: TFoldBlocks;
+  L: Int64;
 begin
   H := CurFolds;
   if H.RuleCount = 0 then
@@ -380,7 +559,7 @@ begin
       R := H.Rules[I];
       if R.Kind = frRegex then
         S := Format('%d. regex  %s .. %s  (%d blocks)', [I + 1, R.BeginRe, R.EndRe,
-          Length(FindFoldBlocks(Ed.Lines, R.BeginRe, R.EndRe))])
+          RuleBlockCount(I)])
       else
         S := Format('%d. lines  %d-%d', [I + 1, R.First + 1, R.Last + 1]);
       S := S + '  ' + FoldStateName(R.State);
@@ -392,14 +571,9 @@ begin
     Items.Free;
   end;
   if Pick < 0 then Exit;
-  R := H.Rules[Pick];
-  if R.Kind = frLines then MoveTo(R.First + 1, 1)
-  else
-  begin
-    B := FindFoldBlocks(Ed.Lines, R.BeginRe, R.EndRe);
-    if Length(B) = 0 then Fail('That rule matches no block.');
-    MoveTo(B[0].First + 1, 1);
-  end;
+  L := RuleFirstLine(Pick);
+  if L <= 0 then Fail('That rule matches no block.');
+  MoveTo(L, 1);
 end;
 
 initialization

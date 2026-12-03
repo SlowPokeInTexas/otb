@@ -291,8 +291,8 @@ var
   S: string;
 begin
   S := Ed.Lines[Row - 1];
-  MoveTo(Frm.Buffer.WinBase + Row, 1);
-  MoveTo(Frm.Buffer.WinBase + Row, UTF8Length(ExpandTabs(Copy(S, 1, X - 1), TabWidth)) + 1);
+  MoveTo(Frm.Buffer.WinToAbs(Row), 1);
+  MoveTo(Frm.Buffer.WinToAbs(Row), UTF8Length(ExpandTabs(Copy(S, 1, X - 1), TabWidth)) + 1);
   Msg('');
 end;
 

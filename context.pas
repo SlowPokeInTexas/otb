@@ -36,7 +36,7 @@ interface
 
 uses
   Classes, SysUtils, Math, Types, Controls, Forms, LazFileUtils, sqlite3static, ctypes,
-  buffers, folding, editorframe, winlayout, mdiwin, largefile;
+  buffers, folding, editorframe, winlayout, mdiwin, largefile, bigfold;
 
 const
   ContextDirName = '.otb';
@@ -539,11 +539,17 @@ begin
         B.Caret := Point(Max(1, St.Int(1)), EnsureRange(St.Int(0), 1, Max(1, Cnt)));
         B.TopLine := EnsureRange(St.Int(2), 1, Max(1, Cnt));
         if Same and (B.Folds <> nil) then B.FoldState := St.Str(3);
+        // a large file's collapsed folds (bigfold.pas): "big:" and the
+        // ranges; the window is loaded again without them
+        if Same and B.IsLarge and (B.Big <> nil) and (Copy(St.Str(3), 1, 4) = 'big:') then
+        begin
+          B.Big.SetStateText(Copy(St.Str(3), 5, MaxInt));
+          if B.Big.CollapsedCount > 0 then B.RefreshWindow;
+        end;
         Custom := St.Int(4) <> 0;
       finally
         St.Free;
       end;
-      if B.Folds = nil then Exit;   // a large file: no folding
       if Custom then
       begin
         P := nil;
@@ -562,8 +568,8 @@ begin
           St.Free;
         end;
         try
-          B.Folds.SetPairs(P);
-          B.Folds.Custom := True;
+          B.FoldRules.SetPairs(P);
+          B.FoldRules.Custom := True;
         except
           // a bad stored expression: keep the pattern file's pairs
         end;
@@ -616,12 +622,12 @@ begin
         end;
       end;
       try
-        B.Folds.SetRules(R);
+        B.FoldRules.SetRules(R);
       except
-        B.Folds.ClearManual;
+        B.FoldRules.ClearManual;
       end;
       // the stored folds do not fit the text: fold as the rules say
-      B.Folds.StatesPending := not Same;
+      B.FoldRules.StatesPending := not Same;
     except
       // unreadable context: the file opens as it is
     end;
@@ -654,8 +660,10 @@ begin
     St.Bind(2, Int64(B.Caret.Y));
     St.Bind(3, Int64(B.Caret.X));
     St.Bind(4, Int64(B.TopLine));
-    if B.Folds <> nil then St.Bind(5, B.FoldState) else St.Bind(5, '');
-    St.Bind(6, Int64(Ord((B.Folds <> nil) and B.Folds.Custom)));
+    if B.Folds <> nil then St.Bind(5, B.FoldState)
+    else if B.IsLarge and (B.Big <> nil) then St.Bind(5, 'big:' + B.Big.StateText)
+    else St.Bind(5, '');
+    St.Bind(6, Int64(Ord(B.FoldRules.Custom)));
     St.Bind(7, EncodingName(B.Encoding));
     St.Bind(8, Stamp);
     St.Bind(9, Size);
@@ -686,13 +694,12 @@ begin
   finally
     St.Free;
   end;
-  if B.Folds = nil then Exit;
   St := Db.Prepare('INSERT INTO fold_rules (name, ord, kind, label, begin_re, end_re,' +
     ' first_line, last_line, state) VALUES (?,?,?,?,?,?,?,?,?)');
   try
-    for I := 0 to B.Folds.RuleCount - 1 do
+    for I := 0 to B.FoldRules.RuleCount - 1 do
     begin
-      Rule := B.Folds.Rules[I];
+      Rule := B.FoldRules.Rules[I];
       St.Reset;
       St.Bind(1, Name);
       St.Bind(2, Int64(I + 1));
@@ -716,13 +723,13 @@ begin
   end;
   St := Db.Prepare('INSERT INTO file_patterns (name, ord, begin_re, end_re) VALUES (?,?,?,?)');
   try
-    for I := 0 to High(B.Folds.Pairs) do
+    for I := 0 to High(B.FoldRules.Pairs) do
     begin
       St.Reset;
       St.Bind(1, Name);
       St.Bind(2, Int64(I + 1));
-      St.Bind(3, B.Folds.Pairs[I].BeginRe);
-      St.Bind(4, B.Folds.Pairs[I].EndRe);
+      St.Bind(3, B.FoldRules.Pairs[I].BeginRe);
+      St.Bind(4, B.FoldRules.Pairs[I].EndRe);
       St.Step;
     end;
   finally
@@ -991,10 +998,10 @@ begin
         St.Reset;
         St.Bind(1, ExtractFileName(B.FileName));
         St.Bind(2, Int64(J + 1));
-        St.Bind(3, Int64(F.Editor.CaretY) + B.WinBase);
+        St.Bind(3, B.WinToAbs(F.Editor.CaretY));
         St.Bind(4, Int64(F.Editor.CaretX));
-        St.Bind(5, Int64(F.Editor.TopLine) + B.WinBase);
-        if F.Editor.Highlighter <> nil then St.Bind(6, F.Editor.FoldState) else St.Bind(6, '');
+        St.Bind(5, B.WinToAbs(F.Editor.TopLine));
+        if B.Folds <> nil then St.Bind(6, F.Editor.FoldState) else St.Bind(6, '');
         St.Bind(7, Int64(Ord(J = ActiveId)));
         St.Step;
       end;
@@ -1142,10 +1149,10 @@ begin
           SV.Bind(2, SessionPath(F.Buffer.FileName))
         else
           SV.Bind(2, '');
-        SV.Bind(3, Int64(F.Editor.CaretY) + F.Buffer.WinBase);
+        SV.Bind(3, F.Buffer.WinToAbs(F.Editor.CaretY));
         SV.Bind(4, Int64(F.Editor.CaretX));
-        SV.Bind(5, Int64(F.Editor.TopLine) + F.Buffer.WinBase);
-        if F.Editor.Highlighter <> nil then SV.Bind(6, F.Editor.FoldState) else SV.Bind(6, '');
+        SV.Bind(5, F.Buffer.WinToAbs(F.Editor.TopLine));
+        if F.Buffer.Folds <> nil then SV.Bind(6, F.Editor.FoldState) else SV.Bind(6, '');
         SV.Bind(7, Int64(Ord(F = MainForm.FocusFrame)));
         SV.Step;
       end;
@@ -1385,8 +1392,8 @@ begin
   if B.Doc <> nil then
     // a large file: bring the line into its window
     MainForm.EnsureLargeWindow(F, V.Line, True);
-  F.Editor.CaretXY := Point(Max(1, V.Col), Max(1, V.Line - B.WinBase));
-  F.Editor.TopLine := Max(1, Min(V.Top, B.TotalLines) - B.WinBase);
+  F.Editor.CaretXY := Point(Max(1, V.Col), Max(1, B.AbsToWin(V.Line)));
+  F.Editor.TopLine := Max(1, B.AbsToWin(Min(V.Top, B.TotalLines)));
   if V.Active then ActiveFrame := F;
 end;
 

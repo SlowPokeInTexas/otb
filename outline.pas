@@ -2980,7 +2980,7 @@ begin
     end;
     Refresh;
   end;
-  Ln := F.Editor.CaretY + B.WinBase;
+  Ln := B.WinToAbs(F.Editor.CaretY);
   if (Ln <> FCaretLine) and not FTree.Focused and not FList.Focused and
      not FFilter.Focused then FollowCaret(Ln);
 end;

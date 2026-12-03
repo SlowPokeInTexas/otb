@@ -6,9 +6,10 @@ unit gutter;
   the marks move with the text as lines are inserted and deleted. Each
   window draws them in a TScriptMarkPart, its leftmost gutter column.
 
-  Lines are 0-based and absolute here; in a large file the window's base
-  (TBuffer.WinBase) is added when painting, and marks do not move with edits
-  (the window's moves would shift them). }
+  Lines are 0-based and absolute here; in a large file window lines are
+  mapped to absolute ones when painting (TBuffer.WinToAbs, which skips
+  collapsed folds), and marks do not move with edits (the window's moves
+  would shift them). }
 
 {$mode objfpc}{$H+}
 
@@ -60,8 +61,8 @@ type
     function Count: Integer;
     { the marks not hidden by HiddenMarkPrefix }
     function ShownCount: Integer;
-    { the window's first line in a large file, else 0 }
-    function Base: Int64;
+    { absolute 0-based line of window line index Idx }
+    function ToAbs(Idx: Integer): Int64;
     property Marks[I: Integer]: TGutterMark read GetMark; default;
   end;
 
@@ -82,6 +83,20 @@ type
     property Chars: Integer read FChars write SetChars;
   end;
 
+  { a large file's fold column (SynEdit's own does not see the whole file):
+    a boxed + on the first line of a collapsed fold, a boxed - on the first
+    line of an open one, and a rule under a line that hides others }
+  TBigFoldPart = class(TSynGutterPartBase)
+  private
+    FBuffer: TObject;
+  protected
+    function PreferedWidthAtCurrentPPI: Integer; override;
+  public
+    procedure Paint(Canvas: TCanvas; AClip: TRect; FirstLine, LastLine: Integer); override;
+    { the TBuffer shown }
+    property Buffer: TObject read FBuffer write FBuffer;
+  end;
+
 function NewGutterMark(ALine: Integer; const AText: string): TGutterMark;
 
 var
@@ -92,7 +107,74 @@ var
 implementation
 
 uses
-  buffers;
+  buffers, bigfold;
+
+{ ---- TBigFoldPart ---- }
+
+function TBigFoldPart.PreferedWidthAtCurrentPPI: Integer;
+begin
+  if SynEdit <> nil then
+    Result := Max(10, TSynEdit(SynEdit).LineHeight - 2)
+  else
+    Result := 14;
+end;
+
+procedure TBigFoldPart.Paint(Canvas: TCanvas; AClip: TRect; FirstLine, LastLine: Integer);
+var
+  B: TBuffer;
+  I, T, LH, Idx, Cnt, G, Sz, CX, CY: Integer;
+  R, Box: TRect;
+  LR: TLineRange;
+  Plus, Minus: Boolean;
+  D: Int64;
+begin
+  if not Visible then Exit;
+  PaintBackground(Canvas, AClip);
+  B := TBuffer(FBuffer);
+  if (B = nil) or not B.IsLarge or (B.Big = nil) then Exit;
+  LH := SynEdit.LineHeight;
+  T := ToIdx(GutterArea.TextArea.TopLine);
+  Cnt := SynEdit.Lines.Count;
+  Sz := Min(Width, LH) - 4;
+  if not Odd(Sz) then Dec(Sz);
+  Canvas.Pen.Color := MarkupInfo.Foreground;
+  Canvas.Pen.Style := psSolid;
+  Canvas.Pen.Width := 1;
+  R.Left := Left;
+  R.Right := Left + Width;
+  R.Top := AClip.Top;
+  for I := T + FirstLine to T + LastLine do
+  begin
+    Idx := ViewedTextBuffer.DisplayView.ViewToTextIndexEx(I, LR);
+    if (Idx < 0) or (Idx >= Cnt) then Break;
+    R.Bottom := R.Top + LH;
+    if I = LR.Top then
+    begin
+      G := B.GapAfter(Idx + 1);
+      Plus := (G >= 0) and B.Gap(G).Header;
+      Minus := False;
+      if not Plus then
+      begin
+        D := B.WinDocLine(Idx + 1);
+        Minus := (D > 0) and (B.Big.StartingAt(D) >= 0);
+      end;
+      if Plus or Minus then
+      begin
+        CX := (R.Left + R.Right) div 2;
+        CY := (R.Top + R.Bottom) div 2;
+        Box := Rect(CX - Sz div 2, CY - Sz div 2, CX + Sz div 2 + 1, CY + Sz div 2 + 1);
+        Canvas.Brush.Style := bsClear;
+        Canvas.Rectangle(Box);
+        Canvas.Line(Box.Left + 2, CY, Box.Right - 2, CY);
+        if Plus then Canvas.Line(CX, Box.Top + 2, CX, Box.Bottom - 2);
+      end;
+      // lines hidden after this one
+      if G >= 0 then
+        Canvas.Line(R.Left, R.Bottom - 1, R.Right, R.Bottom - 1);
+    end;
+    R.Top := R.Bottom;
+  end;
+end;
 
 function NewGutterMark(ALine: Integer; const AText: string): TGutterMark;
 begin
@@ -147,12 +229,12 @@ begin
   FPending := False;
 end;
 
-function TGutterMarks.Base: Int64;
+function TGutterMarks.ToAbs(Idx: Integer): Int64;
 begin
   if (FOwner is TBuffer) and TBuffer(FOwner).IsLarge then
-    Result := TBuffer(FOwner).WinBase
+    Result := TBuffer(FOwner).WinToAbs(Idx + 1) - 1
   else
-    Result := 0;
+    Result := Idx;
 end;
 
 procedure TGutterMarks.LineCountChanged(Sender: TSynEditStrings; AIndex, ACount: Integer);
@@ -333,7 +415,6 @@ var
   R: TRect;
   LR: TLineRange;
   M: TGutterMark;
-  B: Int64;
 begin
   if not Visible then Exit;
   PaintBackground(Canvas, AClip);
@@ -341,7 +422,6 @@ begin
   LH := SynEdit.LineHeight;
   T := ToIdx(GutterArea.TextArea.TopLine);
   Cnt := SynEdit.Lines.Count;
-  B := FMarks.Base;
   Canvas.Font.Assign(TSynEdit(SynEdit).Font);
   R.Left := Left + LeftOffset;
   R.Right := R.Left + Width;
@@ -351,7 +431,7 @@ begin
     Idx := ViewedTextBuffer.DisplayView.ViewToTextIndexEx(I, LR);
     if (Idx < 0) or (Idx >= Cnt) then Break;
     R.Bottom := R.Top + LH;
-    if (I = LR.Top) and FMarks.Find(Idx + B, M) then
+    if (I = LR.Top) and FMarks.Find(FMarks.ToAbs(Idx), M) then
     begin
       if M.Bg <> clNone then
       begin

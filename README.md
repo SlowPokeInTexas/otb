@@ -28,6 +28,7 @@ least to spare people the painful build process.
 | `main.pas` / `.lfm` | Main form: tiled window host, message/prompt line, status bar, key dispatch, macros |
 | `editorframe.pas` / `.lfm` | `TEditorFrame` (a `TFrame` descendant), one per editor window: title bar plus a `TSynEdit`, and Brief marks |
 | `largefile.pas` | Disk-backed document for huge files: piece table over the original file, sparse line index, streaming save |
+| `bigfold.pas` | Folding in huge files: the background scan that finds the whole file's folds, and the collapsed ones |
 | `buffers.pas` | Buffers. Text lives in a hidden master `TSynEdit`, and windows attach with `ShareTextBufferFrom`, so several windows can show one buffer with shared undo |
 | `menubar.pas` | Menu bar; each item names a command, and shows the key bound to it |
 | `winlayout.pas` | Window tree (`TSplitPanel` nodes, frame leaves): split, delete, neighbour lookup, edge moves |
@@ -772,8 +773,8 @@ in the gutter. Folding a line folds the innermost fold around the
 cursor. The fold column shows whenever the gutter does; the `fold_gutter`
 option hides it. Each window keeps its own collapsed folds, and a buffer
 remembers them when another buffer is shown in its window. Moving the
-cursor into a folded part (Go To Line, search) opens it. Large files have
-no folding.
+cursor into a folded part (Go To Line, search) opens it. Large files fold
+too, in their own way (see Huge files).
 
 The Brief keymap leaves the fold commands unbound; use the Text >
 Folding menu or `app.bind`. The other keymaps bind their usual keys:
@@ -868,7 +869,7 @@ file pairs match anywhere, as `#region` usually sits in a comment.
 Every bundled language has keyword lists and the rules it needs (the C
 preprocessor, Pascal `{$directives}` and `$FF`, Rust lifetimes and macros,
 shell and make variables, Python decorators, JSON keys, ...). Large files
-are not coloured.
+are coloured too (see Huge files).
 
 `lang.tokens(id, line[, state])` → `{ {kind, text}, ... }, end_state`
 shows what the lexer makes of a line; `ed.token_at([line[, col]])` →
@@ -1562,6 +1563,37 @@ the title shows `[large]`. Nothing is loaded whole:
 - Saving streams the document to `<name>.otb-tmp` and then renames it over
   the original, keeping its permissions. A failed save leaves the original
   untouched. Line endings (LF or CRLF) and a missing final newline are kept.
+
+Large files fold over the whole file:
+
+- On open, a background thread reads the file and finds its folds with the
+  language's fold pairs and the file's fold rules (as in a normal file;
+  matches in comments and strings are skipped). The status bar shows its
+  progress; it takes about a second and a half per 100 MB of C. After
+  edits it runs again.
+  A fold command given before it finishes waits for it.
+- Collapsed folds are left out of the window, so a fold can hide millions
+  of lines and the window still holds `large_window_mb` of shown text.
+  Collapsed folds belong to the buffer: every window on it shows them
+  alike.
+- The fold column shows [+] on a collapsed fold's first line and [-] on an
+  open one's; click it to fold or unfold. The line numbers in the gutter
+  are the file's.
+- Search finds text in collapsed folds and opens them. Moving into a fold
+  (Go To Line, a script) opens it, and so do edits that reach into one: a
+  join with the line after a fold (Backspace at its start), Delete at the
+  end of a fold's first line, splitting or deleting that line, and a block
+  that holds collapsed folds (copy, cut, delete, typing over it).
+- The collapsed folds are kept with the file's context, as in a normal
+  file, while the file is unchanged.
+
+Large files are coloured as normal files are. Only the window's lines are
+coloured, so it costs the same; the lexer state each starts in (inside a
+block comment or a string, or not) comes from the fold scan, which keeps
+it every 256 lines and after every fold. Until the first scan is done the
+window is coloured as if it started in plain code, and after an edit that
+opens or closes a comment, the parts of the file outside the window take
+their colours from the old states until the next scan.
 
 Undo and redo work across window moves. A mark cannot
 span more than one window; if the cursor moves that far, the mark is

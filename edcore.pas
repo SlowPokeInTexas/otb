@@ -176,33 +176,68 @@ begin
   raise EOtbError.CreateFmt(Fmt, Args);
 end;
 
-{ Large files: Base is the number of lines before the editor's window
-  (0 for normal buffers). }
-function Base: Int64;
+{ Large files: window line W's absolute line, and the window line of
+  absolute line A (the same for normal buffers) }
+function W2A(W: Int64): Int64;
 begin
-  Result := Frm.Buffer.WinBase;
+  Result := Frm.Buffer.WinToAbs(W);
 end;
 
-{ makes sure absolute lines A..B are in the window; returns A's window line }
+function A2W(A: Int64): Int64;
+begin
+  Result := Frm.Buffer.AbsToWin(A);
+end;
+
+{ a large file's folds that hide any of absolute lines A..B open, and the
+  window shows them again; True if any did }
+function RevealLines(A, B: Int64): Boolean;
+var
+  Buf: TBuffer;
+  I: Integer;
+  GA, GB: Int64;
+begin
+  Result := False;
+  Buf := Frm.Buffer;
+  if not Buf.IsLarge or (Buf.GapCount = 0) then Exit;
+  for I := 0 to Buf.GapCount - 1 do
+  begin
+    Buf.GapRange(I, GA, GB);
+    if (GA <= B) and (GB >= A) then Result := True;
+  end;
+  if not Result then Exit;
+  MainForm.RevealLarge(Buf, A, B);
+end;
+
+{ makes sure absolute lines A..B are in the window (opening the folds
+  that hide any of them); returns A's window line }
 function Span(A, B: Int64): Integer;
 var
   Buf: TBuffer;
+
+  function Shown(X: Int64): Boolean;
+  var
+    W: Int64;
+  begin
+    W := Buf.AbsToWin(X);
+    Result := (W >= 1) and ((W <= Ed.Lines.Count) or (Buf.LinesAfter = 0)) and
+      not Buf.HidesLine(X);
+  end;
+
 begin
   Buf := Frm.Buffer;
   if Buf.IsLarge then
   begin
-    if (A <= Buf.WinBase) or (B <= Buf.WinBase) or
-       (A > Buf.WinBase + Ed.Lines.Count) or (B > Buf.WinBase + Ed.Lines.Count) then
+    RevealLines(Min(A, B), Max(A, B));
+    if not Shown(A) or not Shown(B) then
       if (A <= Buf.TotalLines) or (B <= Buf.TotalLines) then
       begin
         MainForm.RecenterLarge(Buf, A, B);
-        if ((A > Buf.WinBase + Ed.Lines.Count) and (Buf.LinesAfter > 0)) or
-           ((B > Buf.WinBase + Ed.Lines.Count) and (Buf.LinesAfter > 0)) or
-           (A <= Buf.WinBase) or (B <= Buf.WinBase) then
+        RevealLines(Min(A, B), Max(A, B));
+        if not Shown(A) or not Shown(B) then
           Fail('range is larger than the large-file window');
       end;
   end;
-  Result := A - Buf.WinBase;
+  Result := A2W(A);
 end;
 
 function ToLog(Line, Col: Int64): TPoint;
@@ -250,7 +285,7 @@ end;
 
 function CurLine: Int64;
 begin
-  Result := Ed.CaretY + Base;
+  Result := W2A(Ed.CaretY);
 end;
 
 function CurCol: Integer;
@@ -263,7 +298,7 @@ begin
   if Col <= 0 then Col := Ed.CaretX;
   Line := EnsureRange(Line, 1, Max(1, Frm.Buffer.TotalLines));
   MainForm.EnsureLargeWindow(Frm, Line, True);
-  Ed.CaretXY := Point(Max(1, Col), Line - Base);
+  Ed.CaretXY := Point(Max(1, Col), A2W(Line));
   Ed.EnsureCursorPosVisible;
 end;
 
@@ -343,7 +378,7 @@ var
   W1: Integer;
 begin
   W1 := Span(L1, L2);
-  Result := NormNL(Ed.TextBetweenPoints[ToLog(W1, C1), ToLog(L2 - Base, C2)]);
+  Result := NormNL(Ed.TextBetweenPoints[ToLog(W1, C1), ToLog(A2W(L2), C2)]);
 end;
 
 procedure DeleteText(L1: Int64; C1: Integer; L2: Int64; C2: Integer);
@@ -351,7 +386,7 @@ var
   A, B: TPoint;
 begin
   A := ToLog(Span(L1, L2), C1);
-  B := ToLog(L2 - Base, C2);
+  B := ToLog(A2W(L2), C2);
   if B.X > Length(Ed.Lines[B.Y - 1]) + 1 then B.X := Length(Ed.Lines[B.Y - 1]) + 1;
   if A.X > Length(Ed.Lines[A.Y - 1]) + 1 then A.X := Length(Ed.Lines[A.Y - 1]) + 1;
   Ed.SetTextBetweenPoints(A, B, '', [], scamAdjust);
@@ -365,7 +400,7 @@ var
   I: Integer;
 begin
   W1 := Span(L1, L2);
-  W2 := L2 - Base;
+  W2 := A2W(L2);
   S := '';
   for I := 0 to Lines.Count - 1 do
   begin
@@ -381,7 +416,7 @@ var
   W1, W2: Integer;
 begin
   W1 := Span(L1, L2);
-  W2 := L2 - Base;
+  W2 := A2W(L2);
   if W2 < Ed.Lines.Count then
     Ed.SetTextBetweenPoints(Point(1, W1), Point(1, W2 + 1), '', [], scamAdjust)
   else if W1 > 1 then
@@ -392,8 +427,44 @@ begin
       '', [], scamAdjust);
 end;
 
+{ large files: opens a collapsed fold that Cmd would reach across (a join
+  with the line after a fold, a break or delete of its first line), so the
+  lines it hides take part as they are in the file }
+procedure RevealForCommand(Cmd: TSynEditorCommand);
+var
+  Buf: TBuffer;
+  W, I: Integer;
+  X: Integer;
+  A, B: Int64;
+begin
+  Buf := Frm.Buffer;
+  if not Buf.IsLarge or (Buf.GapCount = 0) then Exit;
+  // (a block is not deleted by these: blocks persist; DeleteSelection
+  // opens the folds in one)
+  W := Ed.CaretY;
+  X := Ed.LogicalCaretXY.X;
+  I := -1;
+  case Cmd of
+    // a join with the line before: the fold hanging from it
+    ecDeleteLastChar, ecDeleteLastWord, ecDeleteBOL:
+      if X = 1 then I := Buf.GapAfter(W - 1);
+    // a join with the line after
+    ecDeleteChar, ecDeleteWord:
+      if X > Length(Ed.Lines[W - 1]) then I := Buf.GapAfter(W);
+    // the fold's first line goes, or is split
+    ecDeleteLine:
+      I := Buf.GapAfter(W);
+    ecLineBreak, ecInsertLine:
+      if X > 1 then I := Buf.GapAfter(W);
+  end;
+  if I < 0 then Exit;
+  Buf.GapRange(I, A, B);
+  RevealLines(A, B);
+end;
+
 procedure EdCommand(Cmd: TSynEditorCommand);
 begin
+  RevealForCommand(Cmd);
   Ed.CommandProcessor(Cmd, '', nil);
 end;
 
@@ -411,14 +482,14 @@ end;
 
 function TopLine: Int64;
 begin
-  Result := Ed.TopLine + Base;
+  Result := W2A(Ed.TopLine);
 end;
 
 procedure SetTopLine(N: Int64);
 begin
   N := Max(1, N);
   MainForm.EnsureLargeWindow(Frm, N + Ed.LinesInWindow div 2, True);
-  Ed.TopLine := Max(1, N - Base);
+  Ed.TopLine := Max(1, A2W(N));
 end;
 
 function WindowLines: Integer;
@@ -527,8 +598,20 @@ begin
   end;
 end;
 
+{ large files: the selection takes in the lines of collapsed folds inside
+  it (the window holds only the shown ones) }
+procedure RevealSelection;
+var
+  L1, L2: Int64;
+  C1, C2: Integer;
+begin
+  if CurBuffer.IsLarge and (CurBuffer.GapCount > 0) and SelectionRange(L1, C1, L2, C2) then
+    RevealLines(L1, L2);
+end;
+
 procedure GetSelection(out Text: string; out Kind: TScrapKind);
 begin
+  RevealSelection;
   if SingleLineMark then
   begin
     Text := CurLineText + #10;
@@ -557,8 +640,8 @@ begin
   end;
   B := Ed.LogicalToPhysicalPos(Ed.BlockBegin);
   E := Ed.LogicalToPhysicalPos(Ed.BlockEnd);
-  L1 := B.Y + Base; C1 := B.X;
-  L2 := E.Y + Base; C2 := E.X;
+  L1 := W2A(B.Y); C1 := B.X;
+  L2 := W2A(E.Y); C2 := E.X;
 end;
 
 procedure DeleteSelection;
@@ -566,6 +649,7 @@ var
   B: TPoint;
   Mode: TSynSelectionMode;
 begin
+  RevealSelection;
   if SingleLineMark then
   begin
     Frm.SetMark(mmNone);
@@ -723,9 +807,66 @@ begin
   if Off < 0 then Exit;
   AbsLine := Buf.DocLineToAbs(Buf.Doc.LineOfOffset(Off));
   MainForm.EnsureLargeWindow(Frm, AbsLine, True);
-  Local := AbsLine - Buf.WinBase;
+  Local := Buf.AbsToWin(AbsLine);
   if (Local < 1) or (Local > Ed.Lines.Count) then Exit;
   if ssoBackwards in Opts then
+    Result := Ed.SearchReplaceEx(Pat, '', Opts,
+      Point(Length(Ed.Lines[Local - 1]) + 1, Local))
+  else
+    Result := Ed.SearchReplaceEx(Pat, '', Opts, Point(1, Local));
+end;
+
+{ large files: the first match in the window's collapsed folds between
+  window lines From and Upto (a gap after line W is between them when
+  From <= W < Upto, or Upto <= W < From backward); opens that fold and
+  selects the match. Returns SearchReplaceEx's count, or 0 for none }
+function SearchGaps(const Pat: string; Opts: TSynSearchOptions; From, Upto: Integer): Integer;
+var
+  Buf: TBuffer;
+  M: TLineMatcher;
+  I: Integer;
+  G: TWinGap;
+  Off, AbsLine: Int64;
+  Local: Integer;
+  Back: Boolean;
+begin
+  Result := 0;
+  Buf := Frm.Buffer;
+  if not Buf.IsLarge or (Buf.GapCount = 0) then Exit;
+  Back := ssoBackwards in Opts;
+  Off := -1;
+  M := TLineMatcher.Create(Pat, ssoMatchCase in Opts, ssoRegExpr in Opts,
+    ssoWholeWord in Opts);
+  try
+    if Back then
+    begin
+      for I := Buf.GapCount - 1 downto 0 do
+      begin
+        G := Buf.Gap(I);
+        if G.K >= From then Continue;
+        if G.K < Upto then Break;
+        Off := Buf.Doc.FindBackward(G.StartOff, G.EndOff, M);
+        if Off >= 0 then Break;
+      end;
+    end
+    else
+      for I := 0 to Buf.GapCount - 1 do
+      begin
+        G := Buf.Gap(I);
+        if G.K < From then Continue;
+        if G.K >= Upto then Break;
+        Off := Buf.Doc.FindForward(G.StartOff, G.EndOff, M);
+        if Off >= 0 then Break;
+      end;
+  finally
+    M.Free;
+  end;
+  if Off < 0 then Exit;
+  AbsLine := Buf.DocLineToAbs(Buf.Doc.LineOfOffset(Off));
+  RevealLines(AbsLine, AbsLine);
+  if not Buf.ShowsLine(AbsLine) then Exit;
+  Local := Buf.AbsToWin(AbsLine);
+  if Back then
     Result := Ed.SearchReplaceEx(Pat, '', Opts,
       Point(Length(Ed.Lines[Local - 1]) + 1, Local))
   else
@@ -737,7 +878,7 @@ function Search(const Pat: string; const O: TSearchOptions; out Len: Integer;
 var
   Opts: TSynSearchOptions;
   Start, FB, FE: TPoint;
-  N: Integer;
+  N, G: Integer;
 begin
   Len := 0;
   Found := '';
@@ -758,6 +899,23 @@ begin
   end;
   if Start.Y > 0 then
     N := Ed.SearchReplaceEx(Pat, '', Opts, Start);
+  if Frm.Buffer.IsLarge and (Frm.Buffer.GapCount > 0) then
+  begin
+    // a match hidden in a collapsed fold before the window's match
+    if O.Backward then
+    begin
+      if N > 0 then G := SearchGaps(Pat, Opts, Max(Start.Y, 1), Ed.BlockBegin.Y)
+      else G := SearchGaps(Pat, Opts, Max(Start.Y, 1), 0);
+    end
+    else if Start.Y > 0 then
+    begin
+      if N > 0 then G := SearchGaps(Pat, Opts, Start.Y, Ed.BlockBegin.Y)
+      else G := SearchGaps(Pat, Opts, Start.Y, MaxInt);
+    end
+    else
+      G := 0;
+    if G > 0 then N := G;
+  end;
   if (N = 0) and Frm.Buffer.IsLarge then
     N := SearchOutsideWindow(Pat, Opts);
   Result := N > 0;

@@ -41,6 +41,16 @@ type
     LFs: Int64;    // number of #10 bytes in the piece
   end;
 
+  { the document as it stands, for reading from another thread: the pieces
+    and the files they are in (the add file only grows, so the pieces stay
+    readable until the document is saved or freed) }
+  TDocSnapshot = record
+    OrigName, AddName: string;
+    Pieces: array of TPiece;
+    CRLF: Boolean;
+    Size: Int64;
+  end;
+
   { Finds a pattern in single lines (used for searching outside the window) }
   TLineMatcher = class
   private
@@ -100,6 +110,7 @@ type
       of the match, or -1. }
     function FindForward(A, B: Int64; M: TLineMatcher): Int64;
     function FindBackward(A, B: Int64; M: TLineMatcher): Int64;
+    function Snapshot: TDocSnapshot;
     property FileName: string read FFileName;
     property CRLF: Boolean read FCRLF;
     { the file starts with a UTF-8 byte order mark (kept out of the text,
@@ -318,7 +329,8 @@ begin
   FOnProgress := AProgress;
   FOrig := TFileStream.Create(FFileName, fmOpenRead or fmShareDenyNone);
   FAddName := GetTempFileName(GetTempDir(False), 'otb');
-  FAdd := TFileStream.Create(FAddName, fmCreate);
+  // not locked: a fold scan (bigfold.pas) reads it from another thread
+  FAdd := TFileStream.Create(FAddName, fmCreate or fmShareDenyNone);
   FBomLen := 0;
   if FOrig.Size >= 2 then
   begin
@@ -349,6 +361,15 @@ begin
   FAdd.Free;
   if FAddName <> '' then DeleteFile(FAddName);
   inherited Destroy;
+end;
+
+function TLargeDoc.Snapshot: TDocSnapshot;
+begin
+  Result.OrigName := FFileName;
+  Result.AddName := FAddName;
+  Result.Pieces := Copy(FPieces, 0, FPieceCount);
+  Result.CRLF := FCRLF;
+  Result.Size := Size;
 end;
 
 function TLargeDoc.HasBOM: Boolean;

@@ -32,7 +32,18 @@ uses
   SynEditHighlighterFoldBase, SynEditTextBase, LazSynEditText, Graphics, SynEdit,
   SynEditFoldedView, syntax;
 
+const
+  { fold block types: a pair's index in AllPairs + 1, or FoldManualBase +
+    a line rule's id }
+  FoldManualBase = $100000;
+
 type
+  { the lexer state window line Index (0-based) starts in, when it does not
+    follow from the line before (a large file's window: its first line, the
+    line after a collapsed fold) }
+  TLineStartState = function(Index: Integer; out State: Integer): Boolean of object;
+  TFoldLineMap = function(Line: Int64): Int64 of object;
+
   TFoldPair = record
     BeginRe, EndRe: string;
     { a language's pair: matches inside comments and strings do not count }
@@ -93,6 +104,9 @@ type
     { while ApplyFolds opens or closes a block: where the match that did it
       lies (0-based, FFoldX2 exclusive; FFoldX2 = 0 when none) }
     FFoldX1, FFoldX2: Integer;
+    FOnChange: TNotifyEvent;
+    FColourOnly: Boolean;
+    FOnLineStart: TLineStartState;
     function InCodeOnlyGap(APos, ALen: Integer): Boolean;
     procedure ApplyFolds;
     procedure CloseType(T: Pointer);
@@ -165,6 +179,17 @@ type
     property StatesPending: Boolean read FStatesPending write FStatesPending;
     { re-reads every line (after the pairs or the manual regions changed) }
     procedure Rescan;
+    { the pairs in use: Pairs, then the regex rules' pairs (a block type is
+      an index here + 1) }
+    property AllPairs: TFoldPairs read FAll;
+    { colours only, folds nothing (a large file's window: bigfold.pas folds) }
+    property ColourOnly: Boolean read FColourOnly write FColourOnly;
+    property OnLineStart: TLineStartState read FOnLineStart write FOnLineStart;
+    { moves the line rules' lines (0-based) through Map (a large file's
+      edits); a rule left with no lines goes }
+    procedure RemapLineRules(Map: TFoldLineMap);
+    { the pairs or the rules changed (a large file scans for folds again) }
+    property OnChange: TNotifyEvent read FOnChange write FOnChange;
   end;
 
 { the fold pattern file (config directory) }
@@ -209,7 +234,7 @@ var
 implementation
 
 const
-  ManualBase = $100000;   // block types: pair index + 1, or ManualBase + id
+  ManualBase = FoldManualBase;
 
 var
   AllFolders: TList = nil;
@@ -761,9 +786,30 @@ end;
 
 procedure TFoldHighlighter.Rescan;
 begin
+  if Assigned(FOnChange) then FOnChange(Self);
   if FLines = nil then Exit;
   CurrentLines := FLines;
   ScanAllRanges;
+end;
+
+procedure TFoldHighlighter.RemapLineRules(Map: TFoldLineMap);
+var
+  I: Integer;
+  F, L: Int64;
+begin
+  for I := High(FRules) downto 0 do
+    if FRules[I].Kind = frLines then
+    begin
+      F := Map(Int64(FRules[I].First) + 1) - 1;
+      L := Map(Int64(FRules[I].Last) + 1) - 1;
+      if (L <= F) or (L > High(Integer)) then
+        Delete(FRules, I, 1)
+      else
+      begin
+        FRules[I].First := F;
+        FRules[I].Last := L;
+      end;
+    end;
 end;
 
 procedure TFoldHighlighter.AsyncRescan(Data: PtrInt);
@@ -969,7 +1015,8 @@ begin
   if FSyntax <> nil then
   begin
     // the state the previous line ended in travels in the range
-    StateIn := PtrInt(CodeFoldRange.RangeType);
+    if not (Assigned(FOnLineStart) and FOnLineStart(LineNumber, StateIn)) then
+      StateIn := PtrInt(CodeFoldRange.RangeType);
     FSyntax.Obj.Tokenize(FText, StateIn, FToks, FTokCount, StateOut);
     CodeFoldRange.RangeType := Pointer(PtrInt(StateOut));
   end
@@ -987,7 +1034,7 @@ begin
       FTokCount := 1;
     end;
   end;
-  ApplyFolds;
+  if not FColourOnly then ApplyFolds;
 end;
 
 procedure TFoldHighlighter.Next;

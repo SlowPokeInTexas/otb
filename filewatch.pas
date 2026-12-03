@@ -79,15 +79,15 @@ begin
     if F.Buffer <> B then Continue;
     Pos[N].F := F;
     Pos[N].X := F.Editor.CaretX;
-    Pos[N].Y := Int64(F.Editor.CaretY) + B.WinBase;
-    Pos[N].Top := Int64(F.Editor.TopLine) + B.WinBase;
+    Pos[N].Y := B.WinToAbs(F.Editor.CaretY);
+    Pos[N].Top := B.WinToAbs(F.Editor.TopLine);
     Pos[N].TopOff := F.Editor.CaretY - F.Editor.TopLine;
     Pos[N].Left := F.Editor.LeftChar;
     Pos[N].Seen := (F.Editor.CaretY >= F.Editor.TopLine) and
       (F.Editor.ScreenXYToPixels(F.Editor.TextXYToScreenXY(F.Editor.CaretXY)).Y <
        F.Editor.ClientHeight);
     Pos[N].AnchorY := -1;
-    if F.MarkMode <> mmNone then Pos[N].AnchorY := Int64(F.Anchor.Y) + B.WinBase;
+    if F.MarkMode <> mmNone then Pos[N].AnchorY := B.WinToAbs(F.Anchor.Y);
     Inc(N);
   end;
   H := nil;
@@ -96,7 +96,7 @@ begin
     L := B.Caret.Y;
     if N > 0 then L := Pos[0].Y;
     if (MainForm.FocusFrame <> nil) and (MainForm.FocusFrame.Buffer = B) then
-      L := Int64(MainForm.FocusFrame.Editor.CaretY) + B.WinBase;
+      L := B.WinToAbs(MainForm.FocusFrame.Editor.CaretY);
     B.ReloadLarge(L);
     Result := True;
   end
@@ -108,16 +108,16 @@ begin
   for I := 0 to N - 1 do
   begin
     F := Pos[I].F;
-    L := EnsureRange(Locate(Pos[I].Y) - B.WinBase, 1, Max(1, F.Editor.Lines.Count));
+    L := EnsureRange(B.AbsToWin(Locate(Pos[I].Y)), 1, Max(1, F.Editor.Lines.Count));
     F.Editor.CaretXY := Point(Pos[I].X, L);
     if Pos[I].Seen then
       F.Editor.TopLine := Max(1, L - Pos[I].TopOff)
     else
-      F.Editor.TopLine := EnsureRange(Locate(Pos[I].Top) - B.WinBase, 1,
+      F.Editor.TopLine := EnsureRange(B.AbsToWin(Locate(Pos[I].Top)), 1,
         Max(1, F.Editor.Lines.Count));
     F.Editor.LeftChar := Pos[I].Left;
     if Pos[I].AnchorY > 0 then
-      F.SetAnchorLine(EnsureRange(Locate(Pos[I].AnchorY) - B.WinBase, 1,
+      F.SetAnchorLine(EnsureRange(B.AbsToWin(Locate(Pos[I].AnchorY)), 1,
         Max(1, F.Editor.Lines.Count)));
     F.UpdateTitle;
   end;

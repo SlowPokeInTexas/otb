@@ -76,6 +76,8 @@ type
     constructor Create;
     destructor Destroy; override;
     function Obj: TSyntax;
+    { a copy with its own state, for tokenizing in another thread }
+    function Clone: TSyntax;
     procedure AddWord(const W: string; Kind: TTokenKind);
     { adds a rule; raises on a bad expression }
     procedure AddRule(const Pattern: string; Kind: TTokenKind);
@@ -185,6 +187,28 @@ end;
 function TSyntax.Obj: TSyntax;
 begin
   Result := Self;
+end;
+
+function TSyntax.Clone: TSyntax;
+var
+  I: Integer;
+begin
+  Result := TSyntax.Create;
+  try
+    Result.CaseSensitive := CaseSensitive;
+    Result.FWords.CaseSensitive := FWords.CaseSensitive;
+    for I := 0 to FWords.Count - 1 do
+      Result.FWords.AddObject(FWords[I], FWords.Objects[I]);
+    Result.LineComments.Assign(LineComments);
+    Result.BlockComments := Copy(BlockComments);
+    Result.Strings := Copy(Strings);
+    Result.WordChars := WordChars;
+    for I := 0 to High(Rules) do
+      Result.AddRule(Rules[I].Pattern, Rules[I].Kind);
+  except
+    Result.Free;
+    raise;
+  end;
 end;
 
 procedure TSyntax.AddWord(const W: string; Kind: TTokenKind);

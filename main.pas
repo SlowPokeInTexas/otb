@@ -289,6 +289,17 @@ type
     { large files: move the buffer's window so AbsLine is inside it (and
       KeepLine too, if > 0), keeping every window on that buffer in place }
     procedure RecenterLarge(B: TBuffer; AbsLine, KeepLine: Int64);
+    { large files: loads B's window again after its collapsed folds changed,
+      keeping every window on it in place (buffers.LargeRefresh) }
+    procedure RefreshLarge(B: TBuffer);
+    { large files: opens the folds that hide any of absolute lines A..Z }
+    procedure RevealLarge(B: TBuffer; A, Z: Int64);
+    { repaints the windows on B (its folds changed) }
+    procedure RepaintLarge(B: TBuffer);
+    { raises a modal dialog that has just opened (PrepareModal) }
+    procedure RaiseModal(Data: PtrInt);
+    procedure BigFoldsChangedEv(Sender: TObject);
+    procedure BigFoldClicked(Sender: TObject; Line: Integer; const Part: string);
     { recenters when AbsLine is outside F's window, or (WithMargin) close
       to an edge of it }
     procedure EnsureLargeWindow(F: TEditorFrame; AbsLine: Int64; WithMargin: Boolean);
@@ -334,13 +345,23 @@ type
 var
   MainForm: TMainForm;
 
+{ True when otb runs in WSL }
+function OnWsl: Boolean;
+{ readies a dialog made in code for ShowModal: it belongs to the main
+  window (so the window manager keeps it above it, and they move to the
+  front together), and it is raised and focused once it is up. In WSL
+  (WSLg) a tool window's border becomes a normal one: there a tool window
+  could open behind the main window, which the modal state had disabled,
+  so neither seemed to respond. }
+procedure PrepareModal(F: TForm);
+
 implementation
 
 uses
   {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF} welcome, diagnostics, luaapi, appearance, about, lsp, commands, defaults, edcore, cmdbrief, cmdextra, cmdtools, cmddlg,
   cmdemul, keymaps, cmdmdi, cmdfold, context, plugins, languages, folding,
   projpane, gutter, msgpane, outline, filewatch, instance, openfiles, taggen, tagfresh, settings, bracenav,
-  extdeps;
+  extdeps, bigfold, SynEditTypes{$IFDEF LCLGTK2}, gtk2{$ENDIF};
 
 {$R *.lfm}
 
@@ -417,7 +438,11 @@ begin
   FDialogMap := TStringList.Create;
   ResetDialogMap;
   OnGutterClickHook := @GutterClicked;
+  OnBigFoldClickHook := @BigFoldClicked;
   LargeProgress := @LargeProgressMsg;
+  LargeRefresh := @RefreshLarge;
+  BigFoldStatus := @ShowActivity;
+  BigFoldsChanged := @BigFoldsChangedEv;
   // the prompt line: the theme's panel colour, the prompt itself on bright
   // yellow (black on yellow reads in light and dark themes)
   MsgPanel.Color := clBtnFace;
@@ -494,8 +519,8 @@ begin
       if Buffer <> nil then
       begin
         ApplyStoredFolds;
-        Editor.CaretXY := Point(Buffer.Caret.X, Max(1, Buffer.Caret.Y - Buffer.WinBase));
-        Editor.TopLine := Max(1, Buffer.TopLine - Buffer.WinBase);
+        Editor.CaretXY := Point(Buffer.Caret.X, Max(1, Buffer.AbsToWin(Buffer.Caret.Y)));
+        Editor.TopLine := Max(1, Buffer.AbsToWin(Buffer.TopLine));
       end;
   InitFileWatch;
   InitOpenFiles;
@@ -699,7 +724,7 @@ begin
     for I := 0 to MainForm.FFrames.Count - 1 do
     begin
       F := TEditorFrame(MainForm.FFrames[I]);
-      if (F.Buffer <> nil) and (F.Buffer.Folds <> nil) and (F.Editor.Highlighter <> nil) then
+      if (F.Buffer <> nil) and (F.Buffer.Folds <> nil) then
         States.AddObject(F.Editor.FoldState, F);
     end;
     MainForm.Buffers.UpdateLanguages;
@@ -919,7 +944,7 @@ begin
   if (FActive = nil) or (FActive.Buffer = nil) then Exit;
   Ed := FActive.Editor;
   StatusBar.Panels[1].Text := Format('Line: %d  Col: %d',
-    [Int64(Ed.CaretY) + FActive.Buffer.WinBase, Ed.CaretX]);
+    [FActive.Buffer.WinToAbs(Ed.CaretY), Ed.CaretX]);
   if FEditLocks > 0 then
     StatusBar.Panels[2].Text := 'Locked'
   else if FMode <> '' then
@@ -1000,7 +1025,7 @@ begin
     end;
   Inc(FBusy);
   try
-    EnsureLargeWindow(F, Int64(Ed.CaretY) + B.WinBase, True);
+    EnsureLargeWindow(F, B.WinToAbs(Ed.CaretY), True);
   finally
     Dec(FBusy);
   end;
@@ -1022,59 +1047,232 @@ type
     F: TEditorFrame;
     AbsY, AnchorAbs: Int64;
     X, TopOff: Integer;
+    // a selection made without a mark (absolute lines)
+    HasSel: Boolean;
+    SelBY, SelEY: Int64;
+    SelBX, SelEX: Integer;
+    SelMode: TSynSelectionMode;
   end;
+  TFramePosArray = array of TFramePos;
 
-procedure TMainForm.RecenterLarge(B: TBuffer; AbsLine, KeepLine: Int64);
-var
-  Pos: array of TFramePos;
-  I, N, L, Cnt: Integer;
-  F: TEditorFrame;
-  Lost: Boolean;
+{ where every window on large buffer B is, in absolute lines }
+function OnWsl: Boolean;
 begin
-  if not B.IsLarge then Exit;
-  // remember where every window on this buffer is, in absolute lines
-  SetLength(Pos, FFrames.Count);
-  N := 0;
-  for I := 0 to FFrames.Count - 1 do
+  Result := GetEnvironmentVariable('WSL_DISTRO_NAME') <> '';
+end;
+
+procedure PrepareModal(F: TForm);
+begin
+  if (MainForm <> nil) and (F <> MainForm) then
   begin
-    F := TEditorFrame(FFrames[I]);
+    F.PopupMode := pmExplicit;
+    F.PopupParent := MainForm;
+  end;
+  if OnWsl then
+    case F.BorderStyle of
+      bsSizeToolWin: F.BorderStyle := bsSizeable;
+      bsToolWindow: F.BorderStyle := bsSingle;
+    end;
+  // runs inside ShowModal's loop, once the window is shown
+  if MainForm <> nil then
+    Application.QueueAsyncCall(@MainForm.RaiseModal, PtrInt(F));
+end;
+
+procedure TMainForm.RaiseModal(Data: PtrInt);
+var
+  I: Integer;
+  F: TForm;
+begin
+  // the dialog may be gone already
+  F := nil;
+  for I := 0 to Screen.FormCount - 1 do
+    if PtrInt(Screen.Forms[I]) = Data then F := Screen.Forms[I];
+  if (F = nil) or not F.Visible or not (fsModal in F.FormState) then Exit;
+  {$IFDEF LCLGTK2}
+  // LCL leaves a modal form transient only for the application's window
+  // group (WM_TRANSIENT_FOR is GTK's hidden leader window); a window
+  // manager that does not stack by group (WSLg) may then put it behind
+  // the main window. Name the main window as its parent.
+  if F.HandleAllocated and HandleAllocated then
+  begin
+    gtk_window_set_transient_for(PGtkWindow(F.Handle), PGtkWindow(Handle));
+    gtk_window_present(PGtkWindow(F.Handle));
+  end;
+  {$ENDIF}
+  F.BringToFront;
+  if F.CanFocus then F.SetFocus;
+end;
+
+function SaveLargePlaces(Frames: TList; B: TBuffer): TFramePosArray;
+var
+  I, N: Integer;
+  F: TEditorFrame;
+begin
+  SetLength(Result, Frames.Count);
+  N := 0;
+  for I := 0 to Frames.Count - 1 do
+  begin
+    F := TEditorFrame(Frames[I]);
     if F.Buffer <> B then Continue;
-    Pos[N].F := F;
-    Pos[N].AbsY := Int64(F.Editor.CaretY) + B.WinBase;
-    Pos[N].X := F.Editor.CaretX;
-    Pos[N].TopOff := F.Editor.CaretY - F.Editor.TopLine;
+    Result[N].F := F;
+    Result[N].AbsY := B.WinToAbs(F.Editor.CaretY);
+    Result[N].X := F.Editor.CaretX;
+    Result[N].TopOff := F.Editor.CaretY - F.Editor.TopLine;
     if F.MarkMode <> mmNone then
-      Pos[N].AnchorAbs := Int64(F.Anchor.Y) + B.WinBase
+      Result[N].AnchorAbs := B.WinToAbs(F.Anchor.Y)
     else
-      Pos[N].AnchorAbs := -1;
+      Result[N].AnchorAbs := -1;
+    Result[N].HasSel := (F.MarkMode = mmNone) and F.Editor.SelAvail;
+    if Result[N].HasSel then
+    begin
+      Result[N].SelBY := B.WinToAbs(F.Editor.BlockBegin.Y);
+      Result[N].SelBX := F.Editor.BlockBegin.X;
+      Result[N].SelEY := B.WinToAbs(F.Editor.BlockEnd.Y);
+      Result[N].SelEX := F.Editor.BlockEnd.X;
+      Result[N].SelMode := F.Editor.SelectionMode;
+    end;
     Inc(N);
   end;
-  ShowMsg('Loading...');
-  if GetEnvironmentVariable('OTB_KEYLOG') <> '' then
-    WriteLn(StdErr, 'recenter at ', AbsLine, ' keep ', KeepLine, ' base was ', B.WinBase);
-  B.CenterOn(AbsLine, KeepLine);
-  ShowMsg('');
+  SetLength(Result, N);
+end;
+
+{ puts the windows back after B's window moved or its folds changed; a
+  line now in a collapsed fold goes to the fold's first line }
+procedure RestoreLargePlaces(B: TBuffer; const Pos: TFramePosArray);
+var
+  I, L, Cnt: Integer;
+  F: TEditorFrame;
+  Lost: Boolean;
+  WB, WE: Int64;
+begin
   Cnt := B.Master.Lines.Count;
   Lost := False;
-  for I := 0 to N - 1 do
+  for I := 0 to High(Pos) do
   begin
     F := Pos[I].F;
-    L := EnsureRange(Pos[I].AbsY - B.WinBase, 1, Max(1, Cnt));
+    L := EnsureRange(B.AbsToWin(Pos[I].AbsY), 1, Max(1, Cnt));
     F.Editor.CaretXY := Point(Pos[I].X, L);
     F.Editor.TopLine := Max(1, L - Pos[I].TopOff);
     if Pos[I].AnchorAbs > 0 then
     begin
-      if (Pos[I].AnchorAbs > B.WinBase) and (Pos[I].AnchorAbs <= B.WinBase + Cnt) then
-        F.SetAnchorLine(Pos[I].AnchorAbs - B.WinBase)
+      if (B.AbsToWin(Pos[I].AnchorAbs) >= 1) and (B.AbsToWin(Pos[I].AnchorAbs) <= Cnt) then
+        F.SetAnchorLine(B.AbsToWin(Pos[I].AnchorAbs))
       else
       begin
         F.SetMark(mmNone);
         Lost := True;
       end;
+    end
+    else if Pos[I].HasSel then
+    begin
+      WB := B.AbsToWin(Pos[I].SelBY);
+      WE := B.AbsToWin(Pos[I].SelEY);
+      if (WB >= 1) and (WE >= WB) and (WE <= Cnt) then
+      begin
+        F.Editor.BlockBegin := Point(Pos[I].SelBX, WB);
+        F.Editor.BlockEnd := Point(Pos[I].SelEX, WE);
+        F.Editor.SelectionMode := Pos[I].SelMode;
+      end
+      else
+      begin
+        // not in the window any more: its window lines are other text now
+        F.Editor.BlockBegin := F.Editor.LogicalCaretXY;
+        F.Editor.BlockEnd := F.Editor.LogicalCaretXY;
+      end;
+    end
+    else if F.Editor.SelAvail then
+    begin
+      F.Editor.BlockBegin := F.Editor.LogicalCaretXY;
+      F.Editor.BlockEnd := F.Editor.LogicalCaretXY;
     end;
   end;
   if Lost then
-    ShowMsg('Mark removed: the block is larger than the large-file window.', True);
+    MainForm.ShowMsg('Mark removed: the block is larger than the large-file window.', True);
+end;
+
+procedure TMainForm.RecenterLarge(B: TBuffer; AbsLine, KeepLine: Int64);
+var
+  Pos: TFramePosArray;
+begin
+  if not B.IsLarge then Exit;
+  Pos := SaveLargePlaces(FFrames, B);
+  ShowMsg('Loading...');
+  if GetEnvironmentVariable('OTB_KEYLOG') <> '' then
+    WriteLn(StdErr, 'recenter at ', AbsLine, ' keep ', KeepLine, ' base was ', B.WinBase);
+  B.CenterOn(AbsLine, KeepLine);
+  ShowMsg('');
+  RestoreLargePlaces(B, Pos);
+end;
+
+procedure TMainForm.RefreshLarge(B: TBuffer);
+var
+  Pos: TFramePosArray;
+begin
+  if not B.IsLarge then Exit;
+  Pos := SaveLargePlaces(FFrames, B);
+  B.RefreshWindow;
+  RestoreLargePlaces(B, Pos);
+  RepaintLarge(B);
+end;
+
+procedure TMainForm.RevealLarge(B: TBuffer; A, Z: Int64);
+var
+  Pos: TFramePosArray;
+begin
+  if not B.IsLarge or (B.Big = nil) then Exit;
+  Pos := SaveLargePlaces(FFrames, B);
+  B.CommitWindow;
+  if B.Big.Reveal(A, Z) then B.RefreshWindow;
+  RestoreLargePlaces(B, Pos);
+  RepaintLarge(B);
+end;
+
+{ a click in a large file's fold column: opens the collapsed fold on that
+  line, or collapses the fold starting there }
+procedure TMainForm.BigFoldClicked(Sender: TObject; Line: Integer; const Part: string);
+var
+  F: TEditorFrame;
+  B: TBuffer;
+  G, I: Integer;
+  Abs: Int64;
+  Fd: TBigFold;
+begin
+  F := TEditorFrame(Sender);
+  B := F.Buffer;
+  if (FBusy > 0) or (B = nil) or not B.IsLarge or (B.Big = nil) then Exit;
+  if F <> FActive then SetActiveFrame(F);
+  G := B.GapAfter(Line);
+  B.CommitWindow;
+  Abs := B.WinToAbs(Line);
+  if (G >= 0) and B.Gap(G).Header then
+  begin
+    if B.Big.Expand(Abs) then RefreshLarge(B);
+    Exit;
+  end;
+  B.FinishFoldScan;
+  I := B.Big.StartingAt(Abs);
+  if I < 0 then Exit;
+  Fd := B.Big.Fold(I);
+  B.Big.Collapse(Fd.First, Fd.Last, False);
+  RefreshLarge(B);
+end;
+
+procedure TMainForm.BigFoldsChangedEv(Sender: TObject);
+var
+  I: Integer;
+begin
+  for I := 0 to FFrames.Count - 1 do
+    with TEditorFrame(FFrames[I]) do
+      if (Buffer <> nil) and (Buffer.Big = Sender) then Editor.Invalidate;
+end;
+
+procedure TMainForm.RepaintLarge(B: TBuffer);
+var
+  I: Integer;
+begin
+  for I := 0 to FFrames.Count - 1 do
+    if TEditorFrame(FFrames[I]).Buffer = B then
+      TEditorFrame(FFrames[I]).Editor.Invalidate;
 end;
 
 procedure TMainForm.EnsureLargeWindow(F: TEditorFrame; AbsLine: Int64; WithMargin: Boolean);
@@ -1086,16 +1284,16 @@ var
 begin
   B := F.Buffer;
   if not B.IsLarge then Exit;
-  L := AbsLine - B.WinBase;
+  L := B.AbsToWin(AbsLine);
   Cnt := B.Master.Lines.Count;
   if WithMargin then M := Max(200, F.Editor.LinesInWindow * 3) else M := 0;
-  if ((L < 1) and (B.WinBase > 0)) or
+  if B.HidesLine(AbsLine) or ((L < 1) and (B.WinBase > 0)) or
      ((L > Cnt) and (B.LinesAfter > 0)) or
      (WithMargin and (L <= M) and (B.WinBase > 0)) or
      (WithMargin and (L > Cnt - M) and (B.LinesAfter > 0)) then
   begin
     Keep := -1;
-    if F.MarkMode <> mmNone then Keep := Int64(F.Anchor.Y) + B.WinBase;
+    if F.MarkMode <> mmNone then Keep := B.WinToAbs(F.Anchor.Y);
     RecenterLarge(B, AbsLine, Keep);
   end;
 end;
@@ -1206,6 +1404,10 @@ begin
   if (not EditorOptions.PersistentBlocks or ShiftSelecting) and (FActive <> nil) and
      (FActive.MarkMode <> mmNone) and FActive.Editor.SelAvail then
   begin
+    // a large file: the folds collapsed inside the block go with it
+    if FActive.Buffer.IsLarge and (FActive.Buffer.GapCount > 0) then
+      RevealLarge(FActive.Buffer, FActive.Buffer.WinToAbs(FActive.Editor.BlockBegin.Y),
+        FActive.Buffer.WinToAbs(FActive.Editor.BlockEnd.Y));
     FActive.Editor.SelText := '';
     FActive.SetMark(mmNone);
   end;
@@ -1302,7 +1504,7 @@ begin
     F.DropTransientSelection;
     // keep a large file's window ahead of the cursor
     if F.Buffer.IsLarge then
-      EnsureLargeWindow(F, Int64(F.Editor.CaretY) + F.Buffer.WinBase, True);
+      EnsureLargeWindow(F, F.Buffer.WinToAbs(F.Editor.CaretY), True);
   end;
   // persistent blocks off: moving the cursor drops an ended block
   if (F <> nil) and not EditorOptions.PersistentBlocks and F.MarkFixed and
@@ -1435,7 +1637,7 @@ begin
   if FActive <> nil then
   begin
     if FActive.Buffer.IsLarge then
-      EnsureLargeWindow(FActive, Int64(FActive.Editor.CaretY) + FActive.Buffer.WinBase, True);
+      EnsureLargeWindow(FActive, FActive.Buffer.WinToAbs(FActive.Editor.CaretY), True);
     FActive.ApplyMark;
     FocusActive;
   end;
@@ -1520,7 +1722,7 @@ var
   M: TGutterMark;
 begin
   F := TEditorFrame(Sender);
-  GutterClickLine := Int64(Line) + F.Buffer.WinBase;
+  GutterClickLine := F.Buffer.WinToAbs(Line);
   GutterClickPart := Part;
   if FBusy > 0 then Exit;
   if F <> FActive then SetActiveFrame(F);
@@ -1909,6 +2111,7 @@ begin
       H.Form.OnShow := @H.FormShow;
     end;
     H.Form.ActiveControl := H.List;
+    PrepareModal(H.Form);
     if H.Form.ShowModal = mrOK then
       Result := H.List.ItemIndex
     else

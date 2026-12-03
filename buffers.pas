@@ -20,6 +20,17 @@ unit buffers;
   window moves. The piece table always holds the committed text and the
   window is an overlay on it, so a reloaded range is always current.
 
+  Folding a large file (bigfold.pas): the folds of the whole file come from
+  a background scan, and a collapsed fold's lines are left out of the
+  window (a gap; TWinGap). The window is then the visible lines of its
+  range: window line W is absolute line WinToAbs(W), and the hidden lines
+  are read from the document. A gap follows its place among the window's
+  lines as lines are inserted and deleted (TrackEdit), and goes back
+  between the same lines when the window is committed. An edit that
+  breaks the line a gap hangs from (the fold's first line) unfolds it
+  (CheckOrphans). Markers record the gaps too, so undo and redo reload
+  the window exactly as it was.
+
   Modified is worked out from the history, not from SynEdit's flag (window
   reloads would upset that): FDepth counts the real (non-marker) undo groups,
   FSavedDepth is FDepth when the text matched the file, or -1 once that
@@ -30,8 +41,9 @@ unit buffers;
 interface
 
 uses
-  Classes, SysUtils, Math, Controls, Types, LazFileUtils, SynEdit, SynEditTypes,
-  SynEditTextBase, LazSynEditText, largefile, folding, languages, gutter, linediff;
+  Classes, SysUtils, Math, Controls, Forms, Types, LazFileUtils, SynEdit, SynEditTypes,
+  SynEditTextBase, LazSynEditText, largefile, folding, languages, gutter, linediff,
+  bigfold;
 
 var
   LargeFileThreshold: Int64 = 50 * 1024 * 1024;
@@ -48,13 +60,33 @@ type
 
   TBuffer = class;
 
+  { lines left out of a large file's window (a collapsed fold) }
+  TWinGap = record
+    K: Integer;              // visible window lines before it
+    KOrig: Integer;          // K when the window was loaded / last committed
+    Lines: Int64;            // lines it hides
+    StartOff, EndOff: Int64; // their bytes in the document (loaded / committed)
+    DocFirst: Int64;         // document line of the first one (same)
+    Header: Boolean;         // window line K is the fold's first line
+    HeaderText: string;      // that line's text when loaded
+    Orphan: Boolean;         // an edit broke line K: unfold it (CheckOrphans)
+    StateAfter: Integer;     // the lexer state the line after it starts in
+  end;
+  TWinGaps = array of TWinGap;
+
+  { what a large file's window holds }
+  TWinLayout = record
+    StartLine, StartOff, EndOff: Int64;
+    Truncated: Boolean;
+    Gaps: TWinGaps;
+  end;
+
   { TWinMarker - an undo/redo item that reloads a large file's window range }
 
   TWinMarker = class(TSynEditUndoItem)
   private
     FBuffer: TBuffer;
-    FStartLine, FStartOff, FEndOff: Int64;
-    FTruncated: Boolean;
+    FLayout: TWinLayout;
   protected
     function DebugString: String; override;
   public
@@ -86,6 +118,26 @@ type
     FTruncated: Boolean;
     FWinLoaded: Boolean;
     FOrigAddedUndo: TNotifyEvent;
+    FGaps: TWinGaps;           // collapsed folds left out of the window
+    FGapLines: Int64;          // lines in them
+    FColour: TFoldHighlighter; // a large file's colours (folds nothing)
+    FWinState0: Integer;       // the lexer state its window starts in
+    FBig: TBigFolds;           // a large file's folds
+    FLoading: Boolean;         // the window's lines are being swapped
+    // line count changes in the window since it was loaded or committed
+    // (X: 0-based index, Y: lines added or, below 0, removed)
+    FLineEv: array of TPoint;
+    FLineEvCount: Integer;
+    FLineEvLost: Boolean;
+    // a join waiting to see if the joined line's own text goes next (a
+    // whole line deleted)
+    FJoinPending: Boolean;
+    FJoinLine, FJoinCount, FJoinBytes: Integer;
+    FOrphanQueued: Boolean;
+    FCommitMap: array of record
+      OldStart, OldCount, NewStart, NewCount: Int64;
+    end;
+    FCommitDelta: Int64;
     FTitle: string;
     FEncoding: TTextEncoding;
     FFolds: TFoldHighlighter;
@@ -105,13 +157,36 @@ type
     function CopyMarker(M: TWinMarker): TWinMarker;
     procedure PushMarker(AList: TSynEditUndoList; M: TWinMarker);
     procedure UndoAdded(Sender: TObject);
-    procedure LoadRange(StartLine, S, E: Int64; Truncated: Boolean);
+    procedure LoadLayout(const L: TWinLayout);
+    procedure PlanWindow(StartLine: Int64; out L: TWinLayout);
+    function SameLayout(const L: TWinLayout): Boolean;
     procedure SwitchWindow(M: TWinMarker);
     procedure SyncUndoState;
     procedure ResetHistory;
     function OpenGroupHasEdits: Boolean;
     procedure SetModified(AValue: Boolean);
-    function JoinWindow: RawByteString;
+    function JoinLines(First, Last: Integer; EndNL: Boolean): RawByteString;
+    function GetFolds: TFoldHighlighter;
+    { large-file folding }
+    procedure TrackEdit(Sender: TSynEditStrings; aLinePos, aBytePos, aCount,
+      aLineBrkCnt: Integer; aText: String);
+    procedure FlushJoin;
+    procedure LinesInserted(P, C, N: Integer);
+    procedure LinesJoined(P, N: Integer);
+    procedure LinesDeleted(P, N: Integer);
+    procedure AddLineEvent(Index, Count: Integer);
+    procedure QueueOrphanCheck;
+    procedure OrphanCheck(Data: PtrInt);
+    function MapCommitLine(Line: Int64): Int64;
+    procedure BigScanRequested(Sender: TObject);
+    procedure BigScanned(Sender: TObject);
+    function ColourLineStart(Index: Integer; out State: Integer): Boolean;
+    { the lexer states the window and the line after each gap start in }
+    procedure SetWinStates(StartLine: Int64);
+    procedure FoldRulesChanged(Sender: TObject);
+    procedure SyncCollapses(const L: TWinLayout);
+    function VisibleBytes(A, B: Int64): Int64;
+    function StartBefore(Line, Room: Int64): Int64;
   public
     constructor Create(AId: Integer; AHost: TWinControl);
     destructor Destroy; override;
@@ -133,20 +208,63 @@ type
     function TotalLines: Int64;
     { text of absolute line N (1-based), also outside the window }
     function LineText(N: Int64): string;
-    { absolute line for a document line that lies outside the window }
+    { absolute line for a document line that lies outside the window, or
+      in one of its gaps }
     function DocLineToAbs(DocLine: Int64): Int64;
+    { absolute line of window line W (1-based) }
+    function WinToAbs(W: Int64): Int64;
+    { the window line that shows absolute line A: 0 or less before the
+      window, over the line count after it; a hidden line (in a gap) gives
+      the line before its gap (the fold's first line), or the line after it
+      when there is none before }
+    function AbsToWin(A: Int64): Int64;
+    { absolute line A is in the window and shown (not in a gap) }
+    function ShowsLine(A: Int64): Boolean;
+    { absolute line A is in one of the window's gaps }
+    function HidesLine(A: Int64): Boolean;
+    { the document line of window line W, or -1 if it is new since the
+      window was loaded or committed (or the edits are too many to follow) }
+    function WinDocLine(W: Integer): Int64;
     procedure CommitWindow;
     procedure LoadWindow(StartLine: Int64);
-    { reloads the window around Line, keeping KeepLine in it too if > 0 }
+    { loads the window again from its first line: the collapsed folds
+      changed (callers restore the editors' positions) }
+    procedure RefreshWindow;
+    { reloads the window around Line, keeping KeepLine in it too if > 0;
+      collapsed folds that hide Line are unfolded }
     procedure CenterOn(Line, KeepLine: Int64);
+    { the gaps in the window, in order }
+    function GapCount: Integer;
+    function Gap(I: Integer): TWinGap;
+    { the gap after window line W, or -1 }
+    function GapAfter(W: Integer): Integer;
+    { the window's absolute line range of gap I }
+    procedure GapRange(I: Integer; out A, B: Int64);
+    { a large file's folds (nil otherwise) }
+    property Big: TBigFolds read FBig;
+    { waits for a pending or running fold scan of a large file }
+    procedure FinishFoldScan;
+    { applies the fold rules' states to a large file's folds (Rule < 0:
+      every rule); returns how many folds were set }
+    function ApplyBigRuleStates(Rule: Integer): Integer;
     { undo / redo one step through Ed (any editor showing this buffer);
       window reloads in a large file are passed over, not counted as steps }
     procedure Undo(Ed: TSynEdit);
     procedure Redo(Ed: TSynEdit);
     property Id: Integer read FId;
     property FileName: string read FFileName write SetFileName;
-    { fold points (regex pairs, manual regions); nil for a large file }
-    property Folds: TFoldHighlighter read FFolds;
+    { fold points (regex pairs, manual regions) as the editor's highlighter;
+      nil for a large file }
+    property Folds: TFoldHighlighter read GetFolds;
+    { the fold pairs and rules, also of a large file (where they are not
+      the editor's highlighter) }
+    property FoldRules: TFoldHighlighter read FFolds;
+    { what colours the buffer's windows: Folds, or a large file's
+      colour-only highlighter }
+    function Highlighter: TFoldHighlighter;
+    { the lexer state document line DocLine starts in, as far as the last
+      fold scan knows (0 when it does not) }
+    function LexStateAt(DocLine: Int64): Integer;
     { script marks in the gutter (gutter.mark) }
     property Marks: TGutterMarks read FMarks;
     { where the language server's problems start: one hidden mark per
@@ -217,12 +335,15 @@ type
 function GetFileStamp(const AFileName: string): TFileStamp;
 function SameStamp(const A, B: TFileStamp): Boolean;
 
+var
+  { loads a large buffer's window again (its collapsed folds changed),
+    keeping its editors where they were (main.pas) }
+  LargeRefresh: procedure(B: TBuffer) of object = nil;
+
 implementation
 
-{$IFDEF UNIX}
 uses
-  BaseUnix;
-{$ENDIF}
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} syntax;
 
 {$IFDEF UNIX}
 function GetFileStamp(const AFileName: string): TFileStamp;
@@ -289,7 +410,8 @@ end;
 
 function TWinMarker.DebugString: String;
 begin
-  Result := Format('window line %d [%d..%d)', [FStartLine, FStartOff, FEndOff]);
+  Result := Format('window line %d [%d..%d), %d gaps',
+    [FLayout.StartLine, FLayout.StartOff, FLayout.EndOff, Length(FLayout.Gaps)]);
 end;
 
 function TWinMarker.PerformUndo(Caller: TObject): Boolean;
@@ -371,11 +493,13 @@ begin
   begin
     FFolds.SetLanguagePairs(L.Folds);
     FFolds.SetSyntax(L.Syntax);
+    if FColour <> nil then FColour.SetSyntax(L.Syntax);
   end
   else
   begin
     FFolds.SetLanguagePairs(nil);
     FFolds.SetSyntax(nil);
+    if FColour <> nil then FColour.SetSyntax(nil);
   end;
   try
     FFolds.UseFilePatterns(FFileName);
@@ -386,8 +510,14 @@ end;
 
 destructor TBuffer.Destroy;
 begin
+  // the scan reads the document's files
+  FreeAndNil(FBig);
+  Application.RemoveAsyncCalls(Self);
+  if FDoc <> nil then
+    TSynEditAccess(FMaster).TextView.RemoveEditHandler(@TrackEdit);
   FMaster.Highlighter := nil;
   if FFolds <> nil then FFolds.Detach;   // before the view it watches goes
+  if FColour <> nil then FColour.Detach;
   if FMarks <> nil then FMarks.Detach;
   if FDiagAnchors <> nil then FDiagAnchors.Detach;
   FMaster.Free;
@@ -395,6 +525,7 @@ begin
   FDiagAnchors.Free;
   Diags.Free;
   FFolds.Free;
+  FColour.Free;
   FDoc.Free;
   inherited Destroy;
 end;
@@ -497,22 +628,31 @@ end;
 
 procedure TBuffer.OpenLarge(const AFileName: string);
 begin
-  // no folding in large files (the text is only a window onto the file)
-  if FFolds <> nil then
-  begin
-    FMaster.Highlighter := nil;
-    FFolds.Detach;
-    FreeAndNil(FFolds);
-  end;
+  // the fold pairs and rules stay, but the editor folds nothing itself:
+  // collapsed folds are left out of the window (bigfold.pas); it colours
+  // with a highlighter that gets the window's lexer states from the scan
+  FMaster.Highlighter := nil;
+  FFolds.Detach;
+  FColour := TFoldHighlighter.Create(nil);
+  FColour.ColourOnly := True;
+  FColour.OnLineStart := @ColourLineStart;
+  FColour.Attach(TextLines, nil);
+  FMaster.Highlighter := FColour;
   FDiskStamp := GetFileStamp(AFileName);
   FDoc := TLargeDoc.Create(AFileName, LargeProgress);
   FFileName := FDoc.FileName;
   if FDoc.HasBOM then FEncoding := teUTF8BOM else FEncoding := teUTF8;
+  FBig := TBigFolds.Create;
+  FBig.OnScanRequest := @BigScanRequested;
+  FBig.OnScanned := @BigScanned;
+  FFolds.OnChange := @FoldRulesChanged;
+  TSynEditAccess(FMaster).TextView.AddEditHandler(@TrackEdit);
   LoadWindow(1);
   FMaster.ClearUndo;
   FMaster.Modified := False;
   ResetHistory;
   UpdateLanguage;
+  FBig.RequestScan(50);
 end;
 
 procedure TBuffer.SaveToFile(const AFileName: string);
@@ -520,12 +660,20 @@ var
   M: TStringStream;
   F: TFileStream;
   Raw: RawByteString;
+  Rescan: Boolean;
 begin
   if IsLarge then
   begin
     CommitWindow;
+    // a scan reads the document's files, and saving empties the add file
+    Rescan := (FBig <> nil) and not FBig.Scanned;
+    if FBig <> nil then FBig.StopScan;
     FDoc.OnProgress := LargeProgress;
-    FDoc.SaveAs(AFileName);
+    try
+      FDoc.SaveAs(AFileName);
+    finally
+      if Rescan then FBig.RequestScan;
+    end;
     FFileName := FDoc.FileName;
   end
   else
@@ -664,6 +812,8 @@ var
   Stamp: TFileStamp;
 begin
   Stamp := GetFileStamp(FFileName);
+  // the folds were of the old text
+  if FBig <> nil then FBig.Clear;
   D := TLargeDoc.Create(FFileName, LargeProgress);
   FDoc.Free;
   FDoc := D;
@@ -671,38 +821,527 @@ begin
   // nothing of the old window may be committed to the new document
   FWinStamp := FMaster.ChangeStamp;
   FWinLoaded := False;
+  FGaps := nil;
+  FGapLines := 0;
   CenterOn(Line, 0);
   FMaster.ClearUndo;
   FMaster.Modified := False;
   ResetHistory;
   FDiskStamp := Stamp;
+  if FBig <> nil then FBig.RequestScan(50);
+end;
+
+{ ---- folding a large file ---- }
+
+procedure TBuffer.BigScanRequested(Sender: TObject);
+var
+  Input: TBigScanInput;
+  I, N: Integer;
+  R: TFoldRule;
+begin
+  if (FDoc = nil) or (FBig = nil) then Exit;
+  Input.Snap := FDoc.Snapshot;
+  Input.Pairs := FFolds.AllPairs;
+  Input.Syntax := FFolds.Syntax;
+  Input.Manual := nil;
+  N := 0;
+  for I := 0 to FFolds.RuleCount - 1 do
+  begin
+    R := FFolds.Rules[I];
+    if R.Kind <> frLines then Continue;
+    SetLength(Input.Manual, N + 1);
+    Input.Manual[N].First := Int64(R.First) + 1;
+    Input.Manual[N].Last := Int64(R.Last) + 1;
+    Input.Manual[N].Kind := PtrUInt(FoldManualBase + R.Id);
+    Inc(N);
+  end;
+  FBig.StartScan(Input);
+end;
+
+procedure TBuffer.BigScanned(Sender: TObject);
+var
+  Old: array of Integer;
+  G: Integer;
+  Changed: Boolean;
+begin
+  // colours: the window's lexer states are known now (or anew)
+  if (FColour <> nil) and (FColour.Syntax <> nil) then
+  begin
+    SetLength(Old, Length(FGaps) + 1);
+    Old[0] := FWinState0;
+    for G := 0 to High(FGaps) do Old[G + 1] := FGaps[G].StateAfter;
+    // (gap and window lines are the document's the scan read)
+    SetWinStates(FWinBase + 1);
+    Changed := (FWinState0 <> Old[0]) or (Length(FGaps) + 1 <> Length(Old));
+    if not Changed then
+      for G := 0 to High(FGaps) do
+        if FGaps[G].StateAfter <> Old[G + 1] then Changed := True;
+    if Changed then
+    begin
+      FColour.Rescan;
+      if Assigned(BigFoldsChanged) then BigFoldsChanged(FBig);
+    end;
+  end;
+  // no stored folds fitted the file: fold as the rules say
+  if FFolds.StatesPending then
+  begin
+    FFolds.StatesPending := False;
+    if (ApplyBigRuleStates(-1) > 0) and Assigned(LargeRefresh) then
+      LargeRefresh(Self);
+  end;
+end;
+
+procedure TBuffer.FoldRulesChanged(Sender: TObject);
+begin
+  if FBig <> nil then FBig.RequestScan;
+end;
+
+procedure TBuffer.FinishFoldScan;
+begin
+  if (FBig = nil) or FBig.Scanned then Exit;
+  // a scan that is only asked for starts now
+  if not FBig.Running then BigScanRequested(nil);
+  FBig.WaitScan;
+end;
+
+function TBuffer.ApplyBigRuleStates(Rule: Integer): Integer;
+var
+  I, R: Integer;
+  F: TBigFold;
+  Acts: TBigStateActs;
+begin
+  Result := 0;
+  if (FBig = nil) or (FFolds.RuleCount = 0) then Exit;
+  SetLength(Acts, FBig.Count);
+  for I := 0 to FBig.Count - 1 do
+  begin
+    F := FBig.Fold(I);
+    R := FFolds.RuleOfFoldType(Pointer(F.Kind));
+    if (R < 0) or ((Rule >= 0) and (R <> Rule)) then Continue;
+    Acts[Result].First := F.First;
+    Acts[Result].Last := F.Last;
+    Acts[Result].State := FFolds.Rules[R].State;
+    Inc(Result);
+  end;
+  SetLength(Acts, Result);
+  if Result > 0 then FBig.ApplyStates(Acts);
+end;
+
+{ ---- the gaps follow the window's line edits ----
+
+  Every change to the window's lines comes as an edit report: line breaks
+  (aLineBrkCnt > 0) at line P, byte position C, or line joins (< 0) of the
+  lines after P into P. At byte position 1 they are lines inserted before
+  P, or lines P.. deleted. A whole line deleted comes as a join after its
+  text and then that text deleted from position 1 (FJoinPending waits to
+  see which). Line P here is 1-based; a gap after window line K sits
+  between lines K and K + 1. }
+
+procedure TBuffer.TrackEdit(Sender: TSynEditStrings; aLinePos, aBytePos, aCount,
+  aLineBrkCnt: Integer; aText: String);
+begin
+  if FLoading or (FDoc = nil) then Exit;
+  if FJoinPending then
+  begin
+    FJoinPending := False;
+    if (aLineBrkCnt = 0) and (aLinePos = FJoinLine) and (aBytePos = 1) and
+       (aCount = -FJoinBytes) then
+    begin
+      // the joined line's own text went: lines FJoinLine.. were deleted
+      LinesDeleted(FJoinLine, FJoinCount);
+      Exit;
+    end;
+    LinesJoined(FJoinLine, FJoinCount);
+  end;
+  if aLineBrkCnt > 0 then
+    LinesInserted(aLinePos, aBytePos, aLineBrkCnt)
+  else if aLineBrkCnt < 0 then
+  begin
+    if aBytePos <= 1 then
+      LinesDeleted(aLinePos, -aLineBrkCnt)
+    else
+    begin
+      FJoinPending := True;
+      FJoinLine := aLinePos;
+      FJoinCount := -aLineBrkCnt;
+      FJoinBytes := aBytePos - 1;
+    end;
+  end;
+end;
+
+procedure TBuffer.FlushJoin;
+begin
+  if not FJoinPending then Exit;
+  FJoinPending := False;
+  LinesJoined(FJoinLine, FJoinCount);
+end;
+
+procedure TBuffer.AddLineEvent(Index, Count: Integer);
+begin
+  if FLineEvLost then Exit;
+  if FLineEvCount >= 20000 then
+  begin
+    FLineEvLost := True;
+    Exit;
+  end;
+  if FLineEvCount >= Length(FLineEv) then SetLength(FLineEv, FLineEvCount * 2 + 16);
+  FLineEv[FLineEvCount] := Point(Index, Count);
+  Inc(FLineEvCount);
+end;
+
+{ N lines broken off at line P, byte position C }
+procedure TBuffer.LinesInserted(P, C, N: Integer);
+var
+  I: Integer;
+begin
+  if C <= 1 then
+  begin
+    // new lines before P: P moves down
+    AddLineEvent(P - 1, N);
+    for I := 0 to High(FGaps) do
+      if P <= FGaps[I].K then Inc(FGaps[I].K, N);
+  end
+  else
+  begin
+    // P split: the new lines come after it; a gap after P stays after the
+    // line that ends where P ended (the last new one)
+    AddLineEvent(P, N);
+    for I := 0 to High(FGaps) do
+      if P < FGaps[I].K then
+        Inc(FGaps[I].K, N)
+      else if P = FGaps[I].K then
+      begin
+        Inc(FGaps[I].K, N);
+        FGaps[I].Orphan := True;
+        QueueOrphanCheck;
+      end;
+  end;
+end;
+
+{ the N lines after P joined onto P }
+procedure TBuffer.LinesJoined(P, N: Integer);
+var
+  I: Integer;
+begin
+  AddLineEvent(P, -N);
+  for I := 0 to High(FGaps) do
+    if P + N < FGaps[I].K then
+      Dec(FGaps[I].K, N)
+    else if P < FGaps[I].K then
+    begin
+      // the fold's line went onto P
+      FGaps[I].K := P;
+      FGaps[I].Orphan := True;
+      QueueOrphanCheck;
+    end
+    else if P = FGaps[I].K then
+    begin
+      // joined across the gap
+      FGaps[I].Orphan := True;
+      QueueOrphanCheck;
+    end;
+end;
+
+{ lines P .. P + N - 1 deleted }
+procedure TBuffer.LinesDeleted(P, N: Integer);
+var
+  I: Integer;
+begin
+  AddLineEvent(P - 1, -N);
+  for I := 0 to High(FGaps) do
+    if P + N - 1 < FGaps[I].K then
+      Dec(FGaps[I].K, N)
+    else if P <= FGaps[I].K then
+    begin
+      // the line before the gap went
+      FGaps[I].K := P - 1;
+      FGaps[I].Orphan := True;
+      QueueOrphanCheck;
+    end;
+end;
+
+procedure TBuffer.QueueOrphanCheck;
+begin
+  if FOrphanQueued then Exit;
+  FOrphanQueued := True;
+  Application.QueueAsyncCall(@OrphanCheck, 0);
+end;
+
+{ after an edit broke the line a gap hangs from: if that line still reads
+  as the fold's first line, nothing happened to the fold; else the fold
+  opens (its lines go back into the window where the gap is) }
+procedure TBuffer.OrphanCheck(Data: PtrInt);
+var
+  I: Integer;
+  Any: Boolean;
+  F: Int64;
+begin
+  FOrphanQueued := False;
+  if (FDoc = nil) or (FBig = nil) then Exit;
+  FlushJoin;
+  Any := False;
+  for I := 0 to High(FGaps) do
+    if FGaps[I].Orphan then
+    begin
+      if FGaps[I].Header and (FGaps[I].K >= 1) and (FGaps[I].K <= FMaster.Lines.Count) and
+         (FMaster.Lines[FGaps[I].K - 1] = FGaps[I].HeaderText) then
+        FGaps[I].Orphan := False
+      else
+        Any := True;
+    end;
+  if not Any then Exit;
+  // the gaps go back where they are now; then their folds open
+  CommitWindow;
+  for I := 0 to High(FGaps) do
+    if FGaps[I].Orphan then
+    begin
+      if FGaps[I].Header then F := FGaps[I].DocFirst - 1 else F := FGaps[I].DocFirst;
+      if not FBig.Expand(F) then
+        FBig.Reveal(FGaps[I].DocFirst, FGaps[I].DocFirst + FGaps[I].Lines - 1);
+    end;
+  if Assigned(LargeRefresh) then LargeRefresh(Self) else RefreshWindow;
 end;
 
 function TBuffer.TotalLines: Int64;
 begin
-  Result := FWinBase + FMaster.Lines.Count + FLinesAfter;
+  Result := FWinBase + FMaster.Lines.Count + FGapLines + FLinesAfter;
+end;
+
+function TBuffer.Highlighter: TFoldHighlighter;
+begin
+  if FColour <> nil then Result := FColour else Result := GetFolds;
+end;
+
+function TBuffer.LexStateAt(DocLine: Int64): Integer;
+var
+  At: Int64;
+  Data: RawByteString;
+  S: string;
+  I, J, St, StOut, N: Integer;
+  Toks: TTokenArray;
+begin
+  Result := 0;
+  if (FBig = nil) or (FDoc = nil) or (FColour = nil) or (FColour.Syntax = nil) then Exit;
+  if (DocLine <= 1) or not FBig.LexStateBefore(DocLine, At, St) then Exit;
+  Result := St;
+  if At >= DocLine then Exit;
+  // from there to the line, through the lexer (under LexStep lines)
+  Data := FDoc.ReadRange(FDoc.LineStart(At), FDoc.LineStart(DocLine));
+  Toks := nil;
+  I := 1;
+  while I <= Length(Data) do
+  begin
+    J := IndexByte(Data[I], Length(Data) - I + 1, 10);
+    if J < 0 then J := Length(Data) - I + 1;
+    S := Copy(Data, I, J);
+    if FDoc.CRLF and (S <> '') and (S[Length(S)] = #13) then SetLength(S, Length(S) - 1);
+    FColour.Syntax.Obj.Tokenize(S, St, Toks, N, StOut);
+    St := StOut;
+    Inc(I, J + 1);
+  end;
+  Result := St;
+end;
+
+procedure TBuffer.SetWinStates(StartLine: Int64);
+var
+  G: Integer;
+begin
+  FWinState0 := LexStateAt(StartLine);
+  for G := 0 to High(FGaps) do
+    FGaps[G].StateAfter := LexStateAt(FGaps[G].DocFirst + FGaps[G].Lines);
+end;
+
+function TBuffer.ColourLineStart(Index: Integer; out State: Integer): Boolean;
+var
+  Lo, Hi, M: Integer;
+begin
+  State := 0;
+  if Index = 0 then
+  begin
+    State := FWinState0;
+    Exit(True);
+  end;
+  // the line after a gap (the gap after window line Index)
+  Lo := 0;
+  Hi := High(FGaps);
+  while Lo <= Hi do
+  begin
+    M := (Lo + Hi) div 2;
+    if FGaps[M].K = Index then
+    begin
+      State := FGaps[M].StateAfter;
+      Exit(True);
+    end;
+    if FGaps[M].K < Index then Lo := M + 1 else Hi := M - 1;
+  end;
+  Result := False;
+end;
+
+function TBuffer.GetFolds: TFoldHighlighter;
+begin
+  if FDoc <> nil then Result := nil else Result := FFolds;
+end;
+
+function TBuffer.GapCount: Integer;
+begin
+  FlushJoin;
+  Result := Length(FGaps);
+end;
+
+function TBuffer.Gap(I: Integer): TWinGap;
+begin
+  FlushJoin;
+  Result := FGaps[I];
+end;
+
+function TBuffer.GapAfter(W: Integer): Integer;
+var
+  I: Integer;
+begin
+  FlushJoin;
+  for I := 0 to High(FGaps) do
+    if FGaps[I].K = W then Exit(I)
+    else if FGaps[I].K > W then Break;
+  Result := -1;
+end;
+
+procedure TBuffer.GapRange(I: Integer; out A, B: Int64);
+var
+  J: Integer;
+begin
+  FlushJoin;
+  A := FWinBase + FGaps[I].K + 1;
+  for J := 0 to I - 1 do Inc(A, FGaps[J].Lines);
+  B := A + FGaps[I].Lines - 1;
+end;
+
+function TBuffer.WinToAbs(W: Int64): Int64;
+var
+  I: Integer;
+begin
+  FlushJoin;
+  Result := FWinBase + W;
+  for I := 0 to High(FGaps) do
+    if FGaps[I].K < W then Inc(Result, FGaps[I].Lines) else Break;
+end;
+
+function TBuffer.AbsToWin(A: Int64): Int64;
+var
+  I: Integer;
+  Off: Int64;
+begin
+  FlushJoin;
+  Off := FWinBase;
+  for I := 0 to High(FGaps) do
+  begin
+    if A <= Off + FGaps[I].K then Exit(A - Off);
+    if A <= Off + FGaps[I].K + FGaps[I].Lines then
+      Exit(Max(1, Min(FGaps[I].K, FMaster.Lines.Count)));
+    Inc(Off, FGaps[I].Lines);
+  end;
+  Result := A - Off;
+end;
+
+function TBuffer.HidesLine(A: Int64): Boolean;
+var
+  I: Integer;
+  Off: Int64;
+begin
+  FlushJoin;
+  Result := False;
+  Off := FWinBase;
+  for I := 0 to High(FGaps) do
+  begin
+    if A <= Off + FGaps[I].K then Exit;
+    if A <= Off + FGaps[I].K + FGaps[I].Lines then Exit(True);
+    Inc(Off, FGaps[I].Lines);
+  end;
+end;
+
+function TBuffer.ShowsLine(A: Int64): Boolean;
+var
+  W: Int64;
+begin
+  W := AbsToWin(A);
+  Result := (W >= 1) and (W <= FMaster.Lines.Count) and not HidesLine(A);
+end;
+
+function TBuffer.WinDocLine(W: Integer): Int64;
+var
+  I, O: Integer;
+begin
+  FlushJoin;
+  if FDoc = nil then Exit(W);
+  if FLineEvLost then Exit(-1);
+  // back through the line edits to the line as loaded
+  O := W - 1;
+  for I := FLineEvCount - 1 downto 0 do
+    with FLineEv[I] do
+      if Y > 0 then
+      begin
+        if O >= X + Y then Dec(O, Y)
+        else if O >= X then Exit(-1);
+      end
+      else if O >= X then
+        Inc(O, -Y);
+  Result := FWinBase + O + 1;
+  for I := 0 to High(FGaps) do
+    if FGaps[I].KOrig <= O then Inc(Result, FGaps[I].Lines) else Break;
 end;
 
 function TBuffer.DocLineToAbs(DocLine: Int64): Int64;
+var
+  I: Integer;
+  Off: Int64;
 begin
-  if DocLine <= FWinBase then
-    Result := DocLine
-  else
-    Result := DocLine - FWinOrigLines + FMaster.Lines.Count;
+  FlushJoin;
+  if DocLine <= FWinBase then Exit(DocLine);
+  // in a gap: its lines are as committed
+  Off := 0;
+  for I := 0 to High(FGaps) do
+  begin
+    if (DocLine >= FGaps[I].DocFirst) and (DocLine < FGaps[I].DocFirst + FGaps[I].Lines) then
+      Exit(FWinBase + FGaps[I].K + Off + 1 + (DocLine - FGaps[I].DocFirst));
+    Inc(Off, FGaps[I].Lines);
+  end;
+  Result := DocLine - FWinOrigLines + FMaster.Lines.Count;
 end;
 
 function TBuffer.LineText(N: Int64): string;
 var
-  DocLine, S, E: Int64;
+  DocLine, S, E, Off: Int64;
+  I: Integer;
 begin
-  if (N > FWinBase) and (N <= FWinBase + FMaster.Lines.Count) then
-    Exit(FMaster.Lines[N - FWinBase - 1]);
+  FlushJoin;
   Result := '';
-  if not IsLarge then Exit;
+  if not IsLarge then
+  begin
+    if (N >= 1) and (N <= FMaster.Lines.Count) then Result := FMaster.Lines[N - 1];
+    Exit;
+  end;
   if N <= FWinBase then
     DocLine := N
   else
-    DocLine := N - FMaster.Lines.Count + FWinOrigLines;
+  begin
+    DocLine := -1;
+    Off := FWinBase;
+    for I := 0 to High(FGaps) do
+    begin
+      if N <= Off + FGaps[I].K then Break;
+      if N <= Off + FGaps[I].K + FGaps[I].Lines then
+      begin
+        DocLine := FGaps[I].DocFirst + (N - Off - FGaps[I].K - 1);
+        Break;
+      end;
+      Inc(Off, FGaps[I].Lines);
+    end;
+    if DocLine < 0 then
+    begin
+      if N - Off <= FMaster.Lines.Count then
+        Exit(FMaster.Lines[N - Off - 1]);
+      DocLine := N - FMaster.Lines.Count + FWinOrigLines;
+    end;
+  end;
   S := FDoc.LineStart(DocLine);
   E := FDoc.LineStart(DocLine + 1);
   Result := FDoc.ReadRange(S, E);
@@ -710,27 +1349,30 @@ begin
   if (Result <> '') and (Result[Length(Result)] = #13) then SetLength(Result, Length(Result) - 1);
 end;
 
-function TBuffer.JoinWindow: RawByteString;
+{ window lines First..Last (1-based) as document text: each ends in a line
+  end, the last one only when EndNL }
+function TBuffer.JoinLines(First, Last: Integer; EndNL: Boolean): RawByteString;
 var
   EOL: string;
   I, Total, P, L: Integer;
   S: string;
 begin
+  Result := '';
+  if Last < First then Exit;
   if FDoc.CRLF then EOL := #13#10 else EOL := #10;
   Total := 0;
-  for I := 0 to FMaster.Lines.Count - 1 do
+  for I := First - 1 to Last - 1 do
     Inc(Total, Length(FMaster.Lines[I]) + Length(EOL));
-  if (FMaster.Lines.Count > 0) and not FWinEndsNL then
-    Dec(Total, Length(EOL));
+  if not EndNL then Dec(Total, Length(EOL));
   SetLength(Result, Total);
   P := 1;
-  for I := 0 to FMaster.Lines.Count - 1 do
+  for I := First - 1 to Last - 1 do
   begin
     S := FMaster.Lines[I];
     L := Length(S);
     if L > 0 then Move(S[1], Result[P], L);
     Inc(P, L);
-    if (I < FMaster.Lines.Count - 1) or FWinEndsNL then
+    if (I < Last - 1) or EndNL then
     begin
       Move(EOL[1], Result[P], Length(EOL));
       Inc(P, Length(EOL));
@@ -738,65 +1380,129 @@ begin
   end;
 end;
 
+{ Writes the window's text into the document: the stretch before each gap
+  and the one after the last, from the end back (the earlier offsets stay
+  right), so the hidden lines are never rewritten. The folds and the line
+  rules move with the lines (MapCommitLine). }
 procedure TBuffer.CommitWindow;
 var
+  N, J, K0, K1: Integer;
+  A, B, Pos, DocLine, OldLine, Len: Int64;
   Text: RawByteString;
+  NewLen: array of Int64;
 begin
+  FlushJoin;
   if (FDoc = nil) or (FMaster.ChangeStamp = FWinStamp) then Exit;
-  Text := JoinWindow;
-  FDoc.Replace(FWinStartOff, FWinEndOff, Text);
-  FWinEndOff := FWinStartOff + Length(Text);
+  N := Length(FGaps);
+  SetLength(NewLen, N + 1);
+  SetLength(FCommitMap, 2 * N + 1);
+  // the old line ranges (chunk j at 2j, gap j at 2j + 1)
+  OldLine := FWinBase + 1;
+  for J := 0 to N do
+  begin
+    if J = 0 then K0 := 0 else K0 := FGaps[J - 1].KOrig;
+    if J < N then K1 := FGaps[J].KOrig else K1 := FWinOrigLines;
+    FCommitMap[2 * J].OldStart := OldLine;
+    FCommitMap[2 * J].OldCount := K1 - K0;
+    Inc(OldLine, K1 - K0);
+    if J < N then
+    begin
+      FCommitMap[2 * J + 1].OldStart := OldLine;
+      FCommitMap[2 * J + 1].OldCount := FGaps[J].Lines;
+      Inc(OldLine, FGaps[J].Lines);
+    end;
+  end;
+  for J := N downto 0 do
+  begin
+    if J = 0 then K0 := 0 else K0 := FGaps[J - 1].K;
+    if J < N then K1 := FGaps[J].K else K1 := FMaster.Lines.Count;
+    if J = 0 then A := FWinStartOff else A := FGaps[J - 1].EndOff;
+    if J < N then B := FGaps[J].StartOff else B := FWinEndOff;
+    // before a gap every line ends in a line end
+    Text := JoinLines(K0 + 1, K1, (J < N) or FWinEndsNL);
+    FDoc.Replace(A, B, Text);
+    NewLen[J] := Length(Text);
+  end;
+  // where things are now
+  Pos := FWinStartOff;
+  DocLine := FWinBase + 1;
+  for J := 0 to N do
+  begin
+    if J = 0 then K0 := 0 else K0 := FGaps[J - 1].K;
+    if J < N then K1 := FGaps[J].K else K1 := FMaster.Lines.Count;
+    FCommitMap[2 * J].NewStart := DocLine;
+    FCommitMap[2 * J].NewCount := K1 - K0;
+    Inc(Pos, NewLen[J]);
+    Inc(DocLine, K1 - K0);
+    if J < N then
+    begin
+      Len := FGaps[J].EndOff - FGaps[J].StartOff;
+      FGaps[J].StartOff := Pos;
+      FGaps[J].EndOff := Pos + Len;
+      Pos := FGaps[J].EndOff;
+      FCommitMap[2 * J + 1].NewStart := DocLine;
+      FCommitMap[2 * J + 1].NewCount := FGaps[J].Lines;
+      FGaps[J].DocFirst := DocLine;
+      FGaps[J].KOrig := FGaps[J].K;
+      Inc(DocLine, FGaps[J].Lines);
+    end;
+  end;
+  FWinEndOff := Pos;
+  FCommitDelta := FMaster.Lines.Count - FWinOrigLines;
+  if FBig <> nil then
+  begin
+    FBig.Remap(@MapCommitLine);
+    // the folds the gaps show collapsed start where the gaps say (lines
+    // moved inside a stretch only map roughly)
+    for J := 0 to N - 1 do
+      if not FGaps[J].Orphan then
+        FBig.Anchor(FGaps[J].DocFirst, FGaps[J].DocFirst + FGaps[J].Lines - 1, FGaps[J].Header);
+    FFolds.OnChange := nil;
+    try
+      FFolds.RemapLineRules(@MapCommitLine);
+    finally
+      FFolds.OnChange := @FoldRulesChanged;
+    end;
+    FBig.RequestScan;
+  end;
+  FCommitMap := nil;
   FWinOrigLines := FMaster.Lines.Count;
   FWinStamp := FMaster.ChangeStamp;
+  FLineEvCount := 0;
+  FLineEvLost := False;
+end;
+
+{ a document line before CommitWindow to the line after it: lines in a
+  stretch of the window keep their place in it (cut to its new length) }
+function TBuffer.MapCommitLine(Line: Int64): Int64;
+var
+  I: Integer;
+begin
+  if (FCommitMap = nil) or (Line < FCommitMap[0].OldStart) then Exit(Line);
+  for I := 0 to High(FCommitMap) do
+    with FCommitMap[I] do
+      if Line < OldStart + OldCount then
+      begin
+        if Odd(I) then Exit(NewStart + (Line - OldStart));
+        if NewCount = 0 then Exit(NewStart);
+        Exit(NewStart + Min(Line - OldStart, NewCount - 1));
+      end;
+  Result := Line + FCommitDelta;
 end;
 
 procedure TBuffer.LoadWindow(StartLine: Int64);
 var
-  S, E, DocSize: Int64;
-  Data: RawByteString;
-  J, L, N: SizeInt;
-  Trunc: Boolean;
+  L: TWinLayout;
   M: TWinMarker;
 begin
   CommitWindow;
   StartLine := EnsureRange(StartLine, 1, Max(1, FDoc.LineCount));
-  DocSize := FDoc.Size;
-  S := FDoc.LineStart(StartLine);
-  E := Min(DocSize, S + LargeWindowBytes);
-  Trunc := False;
-  if E < DocSize then
-  begin
-    // end the window after the last complete line
-    Data := FDoc.ReadRange(S, E);
-    J := Length(Data);
-    while (J > 0) and (Data[J] <> #10) do Dec(J);
-    if J > 0 then
-      L := J
-    else
-    begin
-      // one line longer than the window: show its start (cut on a UTF-8
-      // character boundary); the rest stays on disk untouched
-      L := Length(Data);
-      while (L > 0) and ((Ord(Data[L]) and $C0) = $80) do Dec(L);
-      if (L > 0) and (Ord(Data[L]) >= $C0) then
-      begin
-        if Ord(Data[L]) >= $F0 then N := 4
-        else if Ord(Data[L]) >= $E0 then N := 3
-        else N := 2;
-        if L + N - 1 > Length(Data) then Dec(L) else L := Length(Data);
-      end
-      else
-        L := Length(Data);
-      Trunc := True;
-    end;
-    E := S + L;
-  end;
-  if FWinLoaded and (S = FWinStartOff) and (E = FWinEndOff) and
-     (StartLine = FWinBase + 1) then
+  PlanWindow(StartLine, L);
+  if FWinLoaded and SameLayout(L) then
     Exit; // already showing exactly this range
   M := nil;
   if FWinLoaded then M := CaptureWindow;
-  LoadRange(StartLine, S, E, Trunc);
+  LoadLayout(L);
   if M <> nil then
   begin
     // The undo items so far belong to the old range: undoing past this point
@@ -808,44 +1514,189 @@ begin
   end;
 end;
 
-{ Loads document range [S, E) (StartLine is its first line) into the master
-  editor. Undo and redo are not touched: callers record the move. }
-procedure TBuffer.LoadRange(StartLine, S, E: Int64; Truncated: Boolean);
+procedure TBuffer.RefreshWindow;
+begin
+  if FDoc = nil then Exit;
+  LoadWindow(FWinBase + 1);
+end;
+
+{ The window from StartLine: about LargeWindowBytes of shown lines, leaving
+  out what the collapsed folds hide. A start inside a gap moves to the
+  fold's first line (or past the gap when that is hidden too). }
+procedure TBuffer.PlanWindow(StartLine: Int64; out L: TWinLayout);
+var
+  G: TBigGaps;
+  J, N, Cnt: Integer;
+  Total, Cur, CurOff, SegEnd, SegEndOff, Budget, E: Int64;
+  Data: RawByteString;
+  P, Q, NB: SizeInt;
+begin
+  L := Default(TWinLayout);
+  Total := Max(1, FDoc.LineCount);
+  if FBig <> nil then G := FBig.Gaps else G := nil;
+  if G <> nil then
+  begin
+    J := FBig.GapAt(StartLine);
+    if J >= 0 then
+    begin
+      if G[J].Header and (G[J].First > 1) then StartLine := G[J].First - 1
+      else if G[J].Last < Total then StartLine := G[J].Last + 1
+      else if G[J].First > 1 then StartLine := G[J].First - 1;
+    end;
+  end;
+  L.StartLine := StartLine;
+  L.StartOff := FDoc.LineStart(StartLine);
+  Budget := LargeWindowBytes;
+  Cur := StartLine;
+  CurOff := L.StartOff;
+  if G <> nil then J := FBig.GapFrom(Cur) else J := 0;
+  N := 0;
+  Cnt := 0;   // lines read so far (0: none yet)
+  while True do
+  begin
+    if J < Length(G) then SegEnd := G[J].First - 1 else SegEnd := Total;
+    SegEndOff := FDoc.LineStart(SegEnd + 1);
+    if SegEndOff - CurOff > Budget then
+    begin
+      // the window ends in this stretch, after its last complete line
+      Data := FDoc.ReadRange(CurOff, CurOff + Budget);
+      P := Length(Data);
+      while (P > 0) and (Data[P] <> #10) do Dec(P);
+      if P > 0 then
+        E := CurOff + P
+      else if (Cnt = 0) and (N = 0) then
+      begin
+        // one line longer than the window: show its start (cut on a UTF-8
+        // character boundary); the rest stays on disk untouched
+        Q := Length(Data);
+        while (Q > 0) and ((Ord(Data[Q]) and $C0) = $80) do Dec(Q);
+        if (Q > 0) and (Ord(Data[Q]) >= $C0) then
+        begin
+          if Ord(Data[Q]) >= $F0 then NB := 4
+          else if Ord(Data[Q]) >= $E0 then NB := 3
+          else NB := 2;
+          if Q + NB - 1 > Length(Data) then Dec(Q) else Q := Length(Data);
+        end
+        else
+          Q := Length(Data);
+        E := CurOff + Q;
+        L.Truncated := True;
+      end
+      else
+        E := CurOff;
+      Break;
+    end;
+    Dec(Budget, SegEndOff - CurOff);
+    if SegEnd >= Cur then Inc(Cnt, SegEnd - Cur + 1);
+    if J >= Length(G) then
+    begin
+      E := SegEndOff;
+      Break;
+    end;
+    SetLength(L.Gaps, N + 1);
+    L.Gaps[N] := Default(TWinGap);
+    L.Gaps[N].StartOff := SegEndOff;
+    L.Gaps[N].EndOff := FDoc.LineStart(G[J].Last + 1);
+    L.Gaps[N].Lines := G[J].Last - G[J].First + 1;
+    L.Gaps[N].DocFirst := G[J].First;
+    L.Gaps[N].Header := G[J].Header and (G[J].First - 1 >= StartLine);
+    CurOff := L.Gaps[N].EndOff;
+    Cur := G[J].Last + 1;
+    Inc(N);
+    Inc(J);
+    if Cur > Total then
+    begin
+      E := CurOff;
+      Break;
+    end;
+  end;
+  L.EndOff := E;
+end;
+
+function TBuffer.SameLayout(const L: TWinLayout): Boolean;
+var
+  I: Integer;
+begin
+  Result := (L.StartOff = FWinStartOff) and (L.EndOff = FWinEndOff) and
+    (L.StartLine = FWinBase + 1) and (Length(L.Gaps) = Length(FGaps));
+  if not Result then Exit;
+  for I := 0 to High(FGaps) do
+    if (L.Gaps[I].StartOff <> FGaps[I].StartOff) or (L.Gaps[I].EndOff <> FGaps[I].EndOff) then
+      Exit(False);
+end;
+
+{ Loads a window layout into the master editor: the document's lines from
+  L.StartLine to L.EndOff, without the gaps. Undo and redo are not touched:
+  callers record the move. }
+procedure TBuffer.LoadLayout(const L: TWinLayout);
 var
   Data: RawByteString;
   SL: TStringList;
   I, J: SizeInt;
+  G, NG: Integer;
   Line: string;
   T: TSynEditStrings;
-begin
-  Data := FDoc.ReadRange(S, E);
-  FTruncated := Truncated;
-  FWinEndsNL := (Data <> '') and (Data[Length(Data)] = #10);
-  SL := TStringList.Create;
-  try
+  A, B, Hidden: Int64;
+
+  procedure AddLines(const D: RawByteString);
+  begin
     I := 1;
-    while I <= Length(Data) do
+    while I <= Length(D) do
     begin
-      J := IndexByte(Data[I], Length(Data) - I + 1, 10);
+      J := IndexByte(D[I], Length(D) - I + 1, 10);
       if J < 0 then
       begin
-        Line := Copy(Data, I, MaxInt);
-        I := Length(Data) + 1;
+        Line := Copy(D, I, MaxInt);
+        I := Length(D) + 1;
       end
       else
       begin
-        Line := Copy(Data, I, J);
+        Line := Copy(D, I, J);
         Inc(I, J + 1);
       end;
       if FDoc.CRLF and (Line <> '') and (Line[Length(Line)] = #13) then
         SetLength(Line, Length(Line) - 1);
       SL.Add(Line);
     end;
+  end;
+
+begin
+  FlushJoin;
+  NG := Length(L.Gaps);
+  FGaps := Copy(L.Gaps);
+  FTruncated := L.Truncated;
+  FWinEndsNL := True;
+  SL := TStringList.Create;
+  try
+    Hidden := 0;
+    for G := 0 to NG do
+    begin
+      if G = 0 then A := L.StartOff else A := L.Gaps[G - 1].EndOff;
+      if G < NG then B := L.Gaps[G].StartOff else B := L.EndOff;
+      Data := FDoc.ReadRange(A, B);
+      if (G = NG) and (Data <> '') then
+        FWinEndsNL := Data[Length(Data)] = #10;
+      AddLines(Data);
+      if G < NG then
+      begin
+        FGaps[G].K := SL.Count;
+        FGaps[G].KOrig := SL.Count;
+        FGaps[G].Orphan := False;
+        if FGaps[G].Header and (SL.Count > 0) then
+          FGaps[G].HeaderText := SL[SL.Count - 1]
+        else
+          FGaps[G].Header := False;
+        Inc(Hidden, FGaps[G].Lines);
+      end;
+    end;
     Data := '';
+    // before the lines go in: the highlighter reads these as it scans them
+    SetWinStates(L.StartLine);
     T := TextLines;
     // Lines.Clear would make every editor on the buffer clear its undo
     // history, so swap the lines without it, and keep the swap itself out of
     // undo and redo
+    FLoading := True;
     T.UndoList.Lock;
     T.RedoList.Lock;
     T.BeginUpdate;
@@ -856,13 +1707,18 @@ begin
       T.EndUpdate;
       T.RedoList.Unlock;
       T.UndoList.Unlock;
+      FLoading := False;
     end;
     FWinStamp := FMaster.ChangeStamp;
-    FWinBase := StartLine - 1;
-    FWinStartOff := S;
-    FWinEndOff := E;
+    FWinBase := L.StartLine - 1;
+    FWinStartOff := L.StartOff;
+    FWinEndOff := L.EndOff;
     FWinOrigLines := SL.Count;
-    FLinesAfter := Max(0, FDoc.LineCount - FWinBase - SL.Count);
+    FGapLines := Hidden;
+    FLinesAfter := Max(0, FDoc.LineCount - FWinBase - SL.Count - Hidden);
+    FLineEvCount := 0;
+    FLineEvLost := False;
+    FJoinPending := False;
     FWinLoaded := True;
   finally
     SL.Free;
@@ -876,23 +1732,27 @@ end;
 
 { the loaded range, as it stands after CommitWindow }
 function TBuffer.CaptureWindow: TWinMarker;
+var
+  I: Integer;
 begin
+  FlushJoin;
   Result := TWinMarker.Create;
   Result.FBuffer := Self;
-  Result.FStartLine := FWinBase + 1;
-  Result.FStartOff := FWinStartOff;
-  Result.FEndOff := FWinEndOff;
-  Result.FTruncated := FTruncated;
+  Result.FLayout.StartLine := FWinBase + 1;
+  Result.FLayout.StartOff := FWinStartOff;
+  Result.FLayout.EndOff := FWinEndOff;
+  Result.FLayout.Truncated := FTruncated;
+  Result.FLayout.Gaps := Copy(FGaps);
+  for I := 0 to High(Result.FLayout.Gaps) do
+    Result.FLayout.Gaps[I].Header := FGaps[I].Header and not FGaps[I].Orphan;
 end;
 
 function TBuffer.CopyMarker(M: TWinMarker): TWinMarker;
 begin
   Result := TWinMarker.Create;
   Result.FBuffer := Self;
-  Result.FStartLine := M.FStartLine;
-  Result.FStartOff := M.FStartOff;
-  Result.FEndOff := M.FEndOff;
-  Result.FTruncated := M.FTruncated;
+  Result.FLayout := M.FLayout;
+  Result.FLayout.Gaps := Copy(M.FLayout.Gaps);
 end;
 
 { Adds M to AList, unless the latest thing recorded there is a marker too:
@@ -958,11 +1818,52 @@ begin
   T := TextLines;
   CommitWindow;
   Back := CaptureWindow;
-  LoadRange(M.FStartLine, M.FStartOff, M.FEndOff, M.FTruncated);
+  LoadLayout(M.FLayout);
+  SyncCollapses(M.FLayout);
   if T.IsUndoing then
     PushMarker(T.RedoList, Back)
   else
     PushMarker(T.UndoList, Back);
+end;
+
+{ after a marker brought back an earlier window: the folds it shows
+  collapsed are collapsed, those it shows open in it are open }
+procedure TBuffer.SyncCollapses(const L: TWinLayout);
+var
+  I, J: Integer;
+  A, B, F: Int64;
+  Keep: Boolean;
+  C: TBigCollapses;
+begin
+  if FBig = nil then Exit;
+  A := FWinBase + 1;
+  B := FWinBase + FMaster.Lines.Count + FGapLines;
+  C := nil;
+  for I := 0 to FBig.CollapsedCount - 1 do
+  begin
+    F := FBig.Collapses[I].First;
+    Keep := (F < A) or (F > B);
+    if not Keep then
+      for J := 0 to High(FGaps) do
+        if (F >= FGaps[J].DocFirst - 1) and (F <= FGaps[J].DocFirst + FGaps[J].Lines - 1) then
+          Keep := True;
+    if Keep then
+    begin
+      SetLength(C, Length(C) + 1);
+      C[High(C)] := FBig.Collapses[I];
+    end;
+  end;
+  for J := 0 to High(FGaps) do
+  begin
+    SetLength(C, Length(C) + 1);
+    if FGaps[J].Header then
+      C[High(C)].First := FGaps[J].DocFirst - 1
+    else
+      C[High(C)].First := FGaps[J].DocFirst;
+    C[High(C)].Last := FGaps[J].DocFirst + FGaps[J].Lines - 1;
+    C[High(C)].Hidden := not FGaps[J].Header;
+  end;
+  FBig.SetCollapses(C);
 end;
 
 procedure TBuffer.Undo(Ed: TSynEdit);
@@ -992,13 +1893,64 @@ begin
   until not (WasMarker and L.CanUndo);
 end;
 
+{ the bytes of lines A..B that the collapsed folds leave shown }
+function TBuffer.VisibleBytes(A, B: Int64): Int64;
+var
+  G: TBigGaps;
+  J: Integer;
+  X, Y: Int64;
+begin
+  Result := FDoc.LineStart(B + 1) - FDoc.LineStart(A);
+  if FBig = nil then Exit;
+  G := FBig.Gaps;
+  for J := FBig.GapFrom(A) to High(G) do
+  begin
+    if G[J].First > B then Break;
+    X := Max(A, G[J].First);
+    Y := Min(B, G[J].Last);
+    if Y >= X then Dec(Result, FDoc.LineStart(Y + 1) - FDoc.LineStart(X));
+  end;
+end;
+
+{ the line to start a window at so that about Room bytes of shown lines
+  come before Line }
+function TBuffer.StartBefore(Line, Room: Int64): Int64;
+var
+  G: TBigGaps;
+  J: Integer;
+  Cur, SegStart, SegBytes, Off: Int64;
+begin
+  if FBig <> nil then G := FBig.Gaps else G := nil;
+  Cur := Line;
+  while True do
+  begin
+    // the shown stretch that ends just before Cur
+    if G <> nil then J := FBig.GapFrom(Cur) - 1 else J := -1;
+    if J >= 0 then SegStart := G[J].Last + 1 else SegStart := 1;
+    SegBytes := FDoc.LineStart(Cur) - FDoc.LineStart(SegStart);
+    if SegBytes >= Room then
+    begin
+      Off := FDoc.LineStart(Cur) - Room;
+      Result := Max(SegStart, Min(Cur, FDoc.LineOfOffset(Off) + 1));
+      Exit;
+    end;
+    Dec(Room, SegBytes);
+    if J < 0 then Exit(1);
+    // on past the gap: its fold's first line is the next shown line up
+    Cur := G[J].First;
+    if Cur <= 1 then Exit(1);
+  end;
+end;
+
 procedure TBuffer.CenterOn(Line, KeepLine: Int64);
 var
-  Total, Avg, Est, Lo, Hi, D, LoOff, Room: Int64;
+  Total, Lo, Hi, Room: Int64;
 begin
   CommitWindow;
   Total := Max(1, FDoc.LineCount);
   Line := EnsureRange(Line, 1, Total);
+  // a line in a collapsed fold: open it
+  if FBig <> nil then FBig.Reveal(Line, Line);
   Lo := Line;
   Hi := Line;
   if KeepLine > 0 then
@@ -1009,15 +1961,9 @@ begin
   end;
   // put about half of the room not needed for Lo..Hi before Lo, measured
   // in bytes (line lengths vary), so the window is centred on the lines
-  LoOff := FDoc.LineStart(Lo);
-  Room := Max(0, LargeWindowBytes - (FDoc.LineStart(Hi + 1) - LoOff)) div 2;
-  Avg := Max(1, FDoc.Size div Total);
-  Est := Room div Avg;
-  D := Min(Est, Lo - 1);
-  while (D > 0) and (LoOff - FDoc.LineStart(Lo - D) > Room) do
-    D := D * 3 div 4;
-  LoadWindow(Lo - D);
-  if (Line <= FWinBase) or (Line > FWinBase + FMaster.Lines.Count) then
+  Room := Max(0, LargeWindowBytes - VisibleBytes(Lo, Hi)) div 2;
+  LoadWindow(StartBefore(Lo, Room));
+  if not ShowsLine(Line) then
     LoadWindow(Line);
 end;
 

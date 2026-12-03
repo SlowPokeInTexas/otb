@@ -15,7 +15,7 @@ interface
 uses
   Classes, SysUtils, Math, Forms, Controls, Graphics, ExtCtrls, StdCtrls, Menus, LCLType, LazUTF8,
   SynEdit, SynEditTypes, SynEditKeyCmds, SynEditPointClasses, SynEditMarks, SynEditMouseCmds,
-  SynGutterBase, buffers, gutter, folding;
+  SynGutterBase, SynGutterLineNumber, buffers, gutter, folding;
 
 type
   TMarkMode = (mmNone, mmInclusive, mmNonInclusive, mmLine, mmColumn);
@@ -69,12 +69,15 @@ type
     FFocusClick: Boolean;     // the left press only brought otb to the front
     FRuler: TPaintBox;
     FMarkPart: TScriptMarkPart;
+    FBigFoldPart: TBigFoldPart;
     FOnEditorKeyDown: TKeyEvent;
     FOnEditorUTF8KeyPress: TUTF8KeyPressEvent;
     FOnActivate: TFrameEvent;
     FOnStatus: TFrameEvent;
     procedure EditorEnter(Sender: TObject);
     procedure EditorGutterClick(Sender: TObject; X, Y, Line: Integer; Mark: TSynEditMark);
+    procedure BigLineNumber(Sender: TSynGutterLineNumber; ALine: Integer;
+      out AText: string; const ALineInfo: TSynEditGutterLineInfo);
     procedure EditorKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure EditorUTF8KeyPress(Sender: TObject; var UTF8Key: TUTF8Char);
     procedure EditorStatusChange(Sender: TObject; Changes: TSynStatusChanges);
@@ -133,6 +136,9 @@ var
   EditorOptions: TEditorOptions;
   { set by the main form: a click in any window's gutter }
   OnGutterClickHook: TGutterClickHook = nil;
+  { set by the main form: a click in a large file's fold column (window
+    line Line) }
+  OnBigFoldClickHook: TGutterClickHook = nil;
   { the editor's right-click menu (lsp.pas fills it as it opens) }
   EditorContextMenu: TPopupMenu = nil;
 
@@ -277,6 +283,10 @@ begin
   FMarkPart := TScriptMarkPart.Create(FEditor.Gutter.Parts);
   FMarkPart.Index := 0;    // leftmost
   FMarkPart.Visible := False;
+  // a large file's folds: where SynEdit's fold column is
+  FBigFoldPart := TBigFoldPart.Create(FEditor.Gutter.Parts);
+  FBigFoldPart.Index := FEditor.Gutter.CodeFoldPart.Index;
+  FBigFoldPart.Visible := False;
   FEditor.OnGutterClick := @EditorGutterClick;
   FEditor.OnEnter := @EditorEnter;
   FEditor.OnKeyDown := @EditorKeyDown;
@@ -309,7 +319,7 @@ begin
     'TSynGutterLineNumber': Result := 'line_numbers';
     'TSynGutterChanges': Result := 'changes';
     'TSynGutterSeparator': Result := 'separator';
-    'TSynGutterCodeFolding': Result := 'fold';
+    'TSynGutterCodeFolding', 'TBigFoldPart': Result := 'fold';
   else
     Result := P.ClassName;
   end;
@@ -329,6 +339,11 @@ begin
     if P.Visible and (X >= P.Left) and (X < P.Left + P.FullWidth) then
     begin
       PartName := GutterPartName(P);
+      if (P = FBigFoldPart) and Assigned(OnBigFoldClickHook) then
+      begin
+        OnBigFoldClickHook(Self, Line, PartName);
+        Exit;
+      end;
       Break;
     end;
   end;
@@ -623,10 +638,10 @@ procedure TEditorFrame.RememberPosition;
 begin
   if FBuffer <> nil then
   begin
-    if FEditor.Highlighter <> nil then FBuffer.FoldState := FEditor.FoldState;
+    if FBuffer.Folds <> nil then FBuffer.FoldState := FEditor.FoldState;
     // absolute lines, so they stay right when a large file's window moves
-    FBuffer.Caret := Point(FEditor.CaretX, FEditor.CaretY + FBuffer.WinBase);
-    FBuffer.TopLine := FEditor.TopLine + FBuffer.WinBase;
+    FBuffer.Caret := Point(FEditor.CaretX, FBuffer.WinToAbs(FEditor.CaretY));
+    FBuffer.TopLine := FBuffer.WinToAbs(FEditor.TopLine);
   end;
 end;
 
@@ -647,17 +662,19 @@ begin
   try
     FEditor.Highlighter := nil;
     FEditor.ShareTextBufferFrom(B.Master);
-    FEditor.Highlighter := B.Folds;
+    // a large file's only colours (it folds in bigfold.pas)
+    FEditor.Highlighter := B.Highlighter;
   finally
     FEditor.Gutter.LineNumberPart.AutoSize := WasAuto;
   end;
   FBuffer := B;
   FMarkPart.Marks := B.Marks;
+  FBigFoldPart.Buffer := B;
   UpdateGutter;
   ApplyStoredFolds;
   FEditor.SelectionMode := smNormal;
-  FEditor.CaretXY := Point(B.Caret.X, Max(1, B.Caret.Y - B.WinBase));
-  FEditor.TopLine := Max(1, B.TopLine - B.WinBase);
+  FEditor.CaretXY := Point(B.Caret.X, Max(1, B.AbsToWin(B.Caret.Y)));
+  FEditor.TopLine := Max(1, B.AbsToWin(B.TopLine));
   ClearSelection;
   UpdateTitle;
   if Assigned(FOnStatus) then FOnStatus(Self);
@@ -747,6 +764,8 @@ begin
   FEditor.Gutter.LineNumberPart.MarkupInfo.Foreground := GFg;
   FEditor.Gutter.CodeFoldPart.MarkupInfo.Background := GBg;
   FEditor.Gutter.CodeFoldPart.MarkupInfo.Foreground := GFg;
+  FBigFoldPart.MarkupInfo.Background := GBg;
+  FBigFoldPart.MarkupInfo.Foreground := GFg;
   FEditor.Gutter.MarksPart.MarkupInfo.Background := GBg;
   FEditor.Gutter.ChangesPart.MarkupInfo.Background := GBg;
   FMarkPart.MarkupInfo.Background := GBg;
@@ -774,7 +793,7 @@ end;
 
 procedure TEditorFrame.UpdateGutter;
 var
-  Nums, Fold, Full, Parts, Script: Boolean;
+  Nums, Fold, Big, Full, Parts, Script: Boolean;
   O: TEditorOptions;
 begin
   O := EditorOptions;
@@ -782,15 +801,45 @@ begin
   // line numbers are part of the gutter: with it off, there are none
   Nums := O.LineNumbers and Full;
   Parts := Full;
-  Fold := (O.FoldGutter or Full) and (FEditor.Highlighter <> nil);
+  Fold := (O.FoldGutter or Full) and (FBuffer <> nil) and (FBuffer.Folds <> nil);
+  Big := (O.FoldGutter or Full) and (FBuffer <> nil) and FBuffer.IsLarge;
   Script := O.GutterScript and (Full or ((FBuffer <> nil) and (FBuffer.Marks.ShownCount > 0)));
-  FEditor.Gutter.Visible := Nums or Fold or Full or Script;
+  FEditor.Gutter.Visible := Nums or Fold or Big or Full or Script;
   FEditor.Gutter.LineNumberPart.Visible := Nums;
   FEditor.Gutter.MarksPart.Visible := Parts and O.GutterMarks;
   FEditor.Gutter.ChangesPart.Visible := Parts and O.GutterChanges;
   FEditor.Gutter.SeparatorPart.Visible := Parts and O.GutterSeparator;
   FMarkPart.Visible := Script;
   FEditor.Gutter.CodeFoldPart.Visible := Fold;
+  FBigFoldPart.Visible := Big;
+  // a large file's numbers are the file's, not the window's
+  if (FBuffer <> nil) and FBuffer.IsLarge then
+  begin
+    FEditor.Gutter.LineNumberPart.OnFormatLineNumber := @BigLineNumber;
+    FEditor.Gutter.LineNumberPart.DigitCount := Max(2, Length(IntToStr(FBuffer.TotalLines)));
+  end
+  else if Assigned(FEditor.Gutter.LineNumberPart.OnFormatLineNumber) then
+  begin
+    FEditor.Gutter.LineNumberPart.OnFormatLineNumber := nil;
+    FEditor.Gutter.LineNumberPart.DigitCount := 2;
+  end;
+end;
+
+procedure TEditorFrame.BigLineNumber(Sender: TSynGutterLineNumber; ALine: Integer;
+  out AText: string; const ALineInfo: TSynEditGutterLineInfo);
+var
+  N: Int64;
+begin
+  if (FBuffer = nil) or not FBuffer.IsLarge then
+  begin
+    AText := Sender.FormatLineNumber(ALine, ALineInfo.ShowDot);
+    Exit;
+  end;
+  N := FBuffer.WinToAbs(ALine);
+  if ALineInfo.ShowDot then
+    AText := StringOfChar(' ', Sender.DigitCount - 1) + '.'
+  else
+    AText := Format('%*d', [Sender.DigitCount, N]);
 end;
 
 function TEditorFrame.GetRulerVisible: Boolean;
