@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=otb
+GenericName=Text Editor
+Comment=A programmer's text editor
+Exec=otb %F
+Icon=otb
+Terminal=false
+Categories=Development;TextEditor;
+MimeType=text/plain;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-pascal;text/x-python;text/x-lua;text/x-go;text/x-java;text/x-shellscript;text/markdown;
+StartupWMClass=otb

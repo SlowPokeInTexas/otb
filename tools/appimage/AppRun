@@ -1,0 +1,38 @@
+#!/bin/sh
+# Starts otb inside its AppImage, with the libraries bundled in usr/lib.
+# Each variable changed here is recorded as OTB_APPRUN_SAVED_<NAME> ('=' and
+# the original value, or empty when it was not set); otb (appenv.pas) gives
+# the programs it starts the originals back.
+HERE=$(dirname "$(readlink -f "$0")")
+
+save() {
+  if eval "[ -n \"\${$1+x}\" ]"; then
+    eval "OTB_APPRUN_SAVED_$1=\"=\${$1}\""
+  else
+    eval "OTB_APPRUN_SAVED_$1="
+  fi
+  export "OTB_APPRUN_SAVED_$1"
+}
+
+save LD_LIBRARY_PATH
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+# gdk-pixbuf's image loaders: its cache names them by absolute path, which
+# depends on where the image is mounted, so it is written out for this run
+if [ -f "$HERE/usr/lib/gdk-pixbuf-2.0/loaders.cache.in" ]; then
+  save GDK_PIXBUF_MODULE_FILE
+  CACHE="${XDG_RUNTIME_DIR:-/tmp}/otb-pixbuf-loaders-$(id -u)-$$.cache"
+  sed "s|@APPDIR@|$HERE|g" "$HERE/usr/lib/gdk-pixbuf-2.0/loaders.cache.in" > "$CACHE" &&
+    export GDK_PIXBUF_MODULE_FILE="$CACHE"
+fi
+
+# GTK 2 theme engines: the image's own (pixbuf), then the host's, so the
+# desktop's GTK 2 theme still applies (an engine that will not load is skipped)
+save GTK_PATH
+P="$HERE/usr/lib/gtk-2.0"
+for D in /usr/lib64/gtk-2.0 /usr/lib/x86_64-linux-gnu/gtk-2.0 /usr/lib/gtk-2.0; do
+  [ -d "$D" ] && P="$P:$D"
+done
+export GTK_PATH="$P${GTK_PATH:+:$GTK_PATH}"
+
+exec "$HERE/usr/bin/otb" "$@"

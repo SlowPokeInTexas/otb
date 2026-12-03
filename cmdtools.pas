@@ -49,7 +49,7 @@ procedure GotoTagOf(const A: TTagEntries; Index: Integer);
 implementation
 
 uses
-  main, context, flashmark, outline, tagdlg, taggen;
+  main, context, flashmark, outline, tagdlg, taggen, plugins;
 
 var
   DiffA: Integer = -1;     // buffer ids of the last compare
@@ -1162,9 +1162,8 @@ begin
   if not FileExists(FN) then
   begin
     ForceDirectories(Dir);
-    Example := ExtractFilePath(ParamStr(0)) + 'scripts' + PathDelim + 'examples' +
-      PathDelim + 'init.lua';
-    if FileExists(Example) then
+    Example := BundledFile('scripts' + PathDelim + 'examples' + PathDelim + 'init.lua');
+    if Example <> '' then
       WriteFileText(FN, ReadFileText(Example))
     else
       WriteFileText(FN, '-- OTB settings: see the README (Lua API).' + #10);

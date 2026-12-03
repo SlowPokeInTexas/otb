@@ -1,0 +1,15 @@
+# The system the AppImage is built on: Debian 12 (glibc 2.36). An AppImage
+# runs only where glibc is at least as new as the one it was built against,
+# so it is built here rather than on the (much newer) development machine.
+#
+# FPC and Lazarus are not installed here: tools/make-appimage.sh mounts the
+# host's fpcupdeluxe tree (FPC 3.2.4, whose compiler is statically linked;
+# lazbuild needs only glibc 2.34).
+FROM docker.io/library/debian:12
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      gcc libc6-dev make binutils file git ca-certificates \
+      libgtk2.0-dev liblua5.4-dev \
+      gtk2-engines-pixbuf squashfs-tools \
+ && rm -rf /var/lib/apt/lists/*

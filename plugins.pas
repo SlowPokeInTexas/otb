@@ -29,6 +29,10 @@ procedure PluginRoots(List: TStrings);
 procedure BundledPluginCandidates(List: TStrings);
 { the first of those that exists; '' when none does }
 function BundledPluginDir: string;
+{ a file or folder installed with otb (README.md, scripts): next to the
+  binary (a build tree), else in ../share/otb (an install or the AppImage);
+  '' when neither exists }
+function BundledFile(const Rel: string): string;
 { the otb binary: its real file (links followed), and the path it was run as }
 function RealExe: string;
 function InvokedAs: string;
@@ -120,6 +124,25 @@ begin
   AddCandidates(List, RealExe);
   AddCandidates(List, ParamStr(0));
   AddCandidates(List, InvokedAs);
+end;
+
+function BundledFile(const Rel: string): string;
+var
+  Exes: array[0..1] of string;
+  E, D: string;
+begin
+  Exes[0] := RealExe;
+  Exes[1] := ParamStr(0);
+  for E in Exes do
+  begin
+    if E = '' then Continue;
+    D := IncludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(E)));
+    Result := D + Rel;
+    if FileExists(Result) or DirectoryExists(Result) then Exit;
+    Result := ExpandFileName(D + '../share/otb/' + Rel);
+    if FileExists(Result) or DirectoryExists(Result) then Exit;
+  end;
+  Result := '';
 end;
 
 function BundledPluginDir: string;

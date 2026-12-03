@@ -607,8 +607,8 @@ begin
     FLua.ScriptDirs.Add(ExcludeTrailingPathDelimiter(D));
   D := IncludeTrailingPathDelimiter(GetAppConfigDir(False)) + 'scripts';
   if DirectoryExists(D) then FLua.ScriptDirs.Add(D);
-  D := ExtractFilePath(ParamStr(0)) + 'scripts';
-  if DirectoryExists(D) then FLua.ScriptDirs.Add(ExcludeTrailingPathDelimiter(D));
+  D := BundledFile('scripts');
+  if D <> '' then FLua.ScriptDirs.Add(ExcludeTrailingPathDelimiter(D));
 end;
 
 procedure TMainForm.InitScripts;

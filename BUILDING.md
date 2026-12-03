@@ -237,7 +237,58 @@ otb looks for plugins next to the binary (`plugins/`), then in
 `../share/otb/plugins`, `../lib/otb/plugins` and `../plugins` relative to
 it, then in the directories in `OTB_PLUGINS`, then in the user's config
 directory (`~/.config/OTB/plugins`). A system-wide install can therefore use
-`/usr/local/bin/otb` with `/usr/local/share/otb/plugins/`.
+`/usr/local/bin/otb` with `/usr/local/share/otb/plugins/`. `README.md`
+(Help > Contents) and `scripts/` are found the same way: next to the binary,
+else in `../share/otb/`.
+
+### An AppImage
+
+```sh
+tools/make-appimage.sh      # -> dist/otb-<version>-x86_64.AppImage
+```
+
+The AppImage carries otb, the plugins with their grammars, the tree-sitter
+runtime, Lua and GTK 2, so it runs on any x86_64 Linux with glibc 2.36 or
+newer (Debian 12, Ubuntu 22.04 and later), with or without GTK 2 installed.
+X11 (or XWayland), fontconfig, freetype, harfbuzz and libthai come from the
+system, as for every AppImage.
+
+It is built in a Debian 12 container (`tools/appimage/Containerfile`): an
+AppImage built on a new system needs that system's glibc. The script needs:
+
+- **podman** (or docker: `CONTAINER=docker`). The first run downloads the
+  Debian image and its packages.
+- **the fpcupdeluxe tree** (`~/fpcupdeluxe`, or `FPCUP=...`), with FPC
+  3.2.4. The container uses it where it is, through an overlay that throws
+  away anything written, so the tree itself is never changed.
+- **network access the first time**, for the AppImage runtime (the small
+  program at the front of every AppImage that mounts the rest), from
+  [type2-runtime](https://github.com/AppImage/type2-runtime): it is kept in
+  `~/.cache/otb-appimage/`, or `APPIMAGE_RUNTIME=/path/to/runtime-x86_64`
+  names a copy. This runtime needs no libfuse2 on the user's system.
+
+No appimagetool or appimage-builder is needed: the container packs the
+AppDir (SquashFS) and the script puts the runtime in front of it, which is
+all an AppImage is. Beside the AppImage it writes its `.sha256`.
+
+`--appdir-only` stops at the AppDir; `build/appimage/AppDir/AppRun`
+then runs otb straight from the folder. The container is made
+again by itself when the Containerfile changes (`--rebuild-image` forces
+it).
+
+`tools/appimage/AppRun` points `LD_LIBRARY_PATH` at the bundled libraries;
+otb (`appenv.pas`) gives the programs it starts (ctags, language servers,
+shells, Lua's `io.popen`) the environment from before, so they do not load
+the image's libraries. The bundled libraries' licenses are in
+`usr/share/otb/bundled-licenses/` inside the image.
+
+To publish one as a GitHub release (after pushing the tag):
+
+```sh
+V=$(tools/bump-version.sh show)
+gh release create "v$V" "dist/otb-$V-x86_64.AppImage" \
+  "dist/otb-$V-x86_64.AppImage.sha256" --title "otb $V" --notes "..."
+```
 
 ## 6. Optional programs the editor uses
 

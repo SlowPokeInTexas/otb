@@ -119,16 +119,24 @@ fi
 
 # Debian names the Lua library liblua5.4.so; otb links liblua-5.4.so (as
 # Fedora names it): a link under that name in a folder of our own
-OPTS=()
+LIBDIRS=""
 if [ "$FAMILY" = debian ] && ! ldconfig -p 2>/dev/null | grep -q 'liblua-5\.4\.so '; then
   LUA=$(ldconfig -p 2>/dev/null | awk '/liblua5\.4\.so /{print $NF; exit}')
   [ -n "$LUA" ] || die "liblua5.4.so not found (install liblua5.4-dev)"
   SHIM="$ROOT/lib/linkshim"
   mkdir -p "$SHIM"
   ln -sf "$LUA" "$SHIM/liblua-5.4.so"
-  OPTS+=(--opt="-Fl$SHIM")
+  LIBDIRS="$LIBDIRS -Fl$SHIM"
   say "Lua: linking $LUA as liblua-5.4.so"
 fi
+
+# the C compiler's startup files (crtbeginS.o), which the linker wants: FPC's
+# configuration names one distribution's gcc folder; this system's may differ
+CRT=$("${CC:-cc}" -print-file-name=crtbeginS.o 2>/dev/null || true)
+case "$CRT" in /*) LIBDIRS="$LIBDIRS -Fl$(dirname "$CRT")" ;; esac
+
+OPTS=()
+[ -n "$LIBDIRS" ] && OPTS+=(--opt="${LIBDIRS# }")
 
 # ---------------------------------------------------------------- otb
 

@@ -21,3 +21,6 @@ libtree-sitter.so
 libtree-sitter.dylib
 tree-sitter.dll
 plugins/*/grammars/
+# AppImage: tools/make-appimage.sh
+build/
+dist/

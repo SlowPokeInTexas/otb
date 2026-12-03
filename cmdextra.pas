@@ -91,7 +91,7 @@ var
 implementation
 
 uses
-  main, otbdlg, cmdmdi, bookmarks, asciidlg, tagindex, tagfirst, findpane, msgpane;
+  main, otbdlg, cmdmdi, bookmarks, asciidlg, tagindex, tagfirst, findpane, msgpane, plugins;
 
 
 var
@@ -3187,8 +3187,8 @@ procedure CmdHelpContents;
 var
   FN: string;
 begin
-  FN := ExtractFilePath(ParamStr(0)) + 'README.md';
-  if not FileExists(FN) then Fail('README.md not found next to the program.');
+  FN := BundledFile('README.md');
+  if FN = '' then Fail('README.md not found next to the program or in ../share/otb.');
   MainForm.ShowBufferInActive(MainForm.OpenBuffer(FN));
 end;
 

@@ -9,6 +9,7 @@ uses
   {$IFDEF HASAMIGA}
   athreads,
   {$ENDIF}
+  appenv,     // in an AppImage: child processes get the original environment
   instance,   // hands the files to a running otb: must come before detach
   detach,     // gives a terminal back at once: must come before Interfaces
   Interfaces, // this includes the LCL widgetset
