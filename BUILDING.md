@@ -301,7 +301,11 @@ git push origin main v0.0.1.7
 ## 6. Optional programs the editor uses
 
 None of these are needed to **build** otb. Each one turns on a feature at
-run time, and otb says so in the Messages pane when it is missing.
+run time, and otb says so in the Messages pane when it is missing. **Help >
+External Programs** shows which are installed and how to install the rest
+on the system otb runs on; otb also points out a missing ctags or terminal
+at its first start, and a language's missing server the first time a file
+of it is opened.
 
 **Universal Ctags** (`ctags`) is the one to install first: it is optional,
 but every tag feature needs it.
@@ -331,7 +335,7 @@ installs it), but the build itself never runs it.
 | ---------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | Universal Ctags (`ctags`), see above                       | every tag feature (generating, lookups, tags-first searches), the outline's fallback | `sudo dnf install ctags` (Debian: `universal-ctags`). Exuberant Ctags is not enough |
 | `git`                                                      | the `vcs_*` commands (no menu for now), `tools/build-treesitter.sh` | `sudo dnf install git`                                                              |
-| a terminal (`$TERMINAL`, `x-terminal-emulator` or `xterm`) | the `shell` command                                                 | any                                                                                 |
+| a terminal (`$TERMINAL`, `x-terminal-emulator`, konsole, gnome-terminal, ptyxis, xfce4-terminal, kitty, alacritty, foot, wezterm or `xterm`) | the `shell` command | any |
 
 ### Syntax colours and error checking, per language
 

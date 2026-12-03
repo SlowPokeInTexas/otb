@@ -50,7 +50,7 @@ procedure ConfirmAndClose(B: TBuffer; out Closed: Boolean);
 implementation
 
 uses
-  main, otbdlg, cmdmdi, folding, about, bookmarks, tagfirst;
+  main, otbdlg, cmdmdi, folding, about, bookmarks, tagfirst, extdeps;
 
 { ---------------- helpers ---------------- }
 
@@ -1450,6 +1450,9 @@ procedure CmdShell;
 var
   Dir: string;
   P: TProcess;
+  {$IFNDEF WINDOWS}
+  Term: string;
+  {$ENDIF}
 begin
   // a terminal in the directory of the current file
   Dir := ExtractFileDir(CurBuffer.FileName);
@@ -1461,9 +1464,17 @@ begin
     P.Executable := 'cmd.exe';
     P.Options := [poNewConsole];
     {$ELSE}
+    // $TERMINAL, x-terminal-emulator, then the common ones (extdeps)
+    Term := FindTerminal;
+    if Term = '' then
+    begin
+      Err('No terminal found: set TERMINAL, or see Help > External Programs.');
+      Exit;
+    end;
     P.Executable := '/bin/sh';
     P.Parameters.Add('-c');
-    P.Parameters.Add('(${TERMINAL:-x-terminal-emulator} || xterm) >/dev/null 2>&1 &');
+    P.Parameters.Add('"$0" >/dev/null 2>&1 &');
+    P.Parameters.Add(Term);
     {$ENDIF}
     try
       P.Execute;

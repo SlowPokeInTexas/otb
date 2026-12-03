@@ -326,7 +326,8 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF} welcome, diagnostics, luaapi, appearance, about, lsp, commands, defaults, edcore, cmdbrief, cmdextra, cmdtools, cmddlg,
   cmdemul, keymaps, cmdmdi, cmdfold, context, plugins, languages, folding,
-  projpane, gutter, msgpane, outline, filewatch, instance, openfiles, taggen, tagfresh, settings, bracenav;
+  projpane, gutter, msgpane, outline, filewatch, instance, openfiles, taggen, tagfresh, settings, bracenav,
+  extdeps;
 
 {$R *.lfm}
 
@@ -491,8 +492,12 @@ begin
       Application.QueueAsyncCall(@RunStartupScript, 0);
       Scripted := True;
     end;
-  // the first time on this system: the Brief keys guide
-  if not Scripted then MaybeShowWelcome;
+  // the first time on this system: the Brief keys guide, and a look for ctags
+  if not Scripted then
+  begin
+    MaybeShowWelcome;
+    MaybeCheckExternal;
+  end;
 end;
 
 { files named at start-up: rebuilds the split stored with each file in the

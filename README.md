@@ -56,6 +56,7 @@ least to spare people the painful build process.
 | `settings.pas` | The Settings dialog: category tree, search, `settings.ini`; the Lua `settings` table |
 | `diagnostics.pas` | Problems from language servers: underlines, gutter marks, hover tooltips, next / previous / list |
 | `welcome.pas` | The Brief keys guide (first start, and Help > Brief Keys Guide) |
+| `extdeps.pas` | External programs (ctags, terminal, git, language servers): finding them, how to install them here, telling the user once (Help > External Programs) |
 | `build.sh` / `build.cmd` | Build scripts for Linux (Fedora- or Debian-based) and Windows (untested); see BUILDING.md |
 | `folding.pas` / `cmdfold.pas` | Code folding: a fold-only highlighter (regex pairs, marked regions that follow edits), the pattern file, the fold commands |
 | `cmdmdi.pas` | Window mode commands: `window_mode`, Multi-Edit style split, new / close / next / list MDI windows, arrangements |
@@ -122,7 +123,17 @@ Optional, each used only by the feature named:
 | Universal ctags (`ctags`; see above) | every tag feature: generating tags, Go to Symbol and tag lookups, tags-first searches; the outline's fallback | no tags: searches are text searches; the outline uses tree-sitter or the patterns |
 | a language server per language (`gopls`, `clangd`, `pyright-langserver`, ...; see [Language servers](#language-servers)) | go to definition, references, symbol info, Ctrl+click | `goto_definition` uses a ctags tags file, if any |
 | `git` | the `vcs_*` commands (not on the menu for now) | they fail with a message |
-| `x-terminal-emulator` / `$TERMINAL` / `xterm` | the `shell` command (Linux) | no terminal opens |
+| a terminal: `$TERMINAL`, `x-terminal-emulator`, then `konsole`, `gnome-terminal`, `ptyxis`, `xfce4-terminal`, `kitty`, `alacritty`, `foot`, `wezterm`, `xterm` | the `shell` command (Linux) | no terminal opens |
+
+**Help > External Programs** (`external_programs`) lists all of these, the
+language servers per language, whether each is installed, and the command
+that installs it on this system (the Linux distribution's package manager,
+Homebrew, winget, or npm / pip / go / rustup). otb also tells you once: at
+its first start, when ctags or a terminal is missing; and the first time
+you open a file of a language none of whose servers is installed. What it
+has told is kept in `<config dir>/external` (delete a line to be told
+again). git is listed, but never reported by itself while the `vcs_*`
+commands have no menu.
 
 **To build otb:** see [BUILDING.md](BUILDING.md) for the full list
 (compiler, libraries, grammars, language servers) and the Windows status.
@@ -477,7 +488,9 @@ now; `toggle_auto_reload` or `app.option("auto_reload", false)` turns it off.
   tile, link...) explain that OTB's windows are tiled.
 - **Help**: Brief Keys Guide (`welcome`: how Brief's keys are laid out,
   with the keys in use; it also opens by itself the first time otb runs on
-  a system), contents (this README), search it, command list with
+  a system), contents (this README), External Programs (`external_programs`:
+  ctags, a terminal, git and each language's server, whether each is
+  installed and how to install it here), search it, command list with
   descriptions, key list.
 
 ## Window modes

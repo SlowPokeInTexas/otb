@@ -52,7 +52,7 @@ implementation
 
 uses
   Math, StrUtils, LazUTF8, LazFileUtils, Forms, Controls, ExtCtrls, Menus,
-  fpjson, jsonparser, SynEdit,
+  fpjson, jsonparser, SynEdit, extdeps,
   lspclient, flashmark, buffers, languages, editorframe, edcore, commands, cmdextra,
   msgpane, projpane, cmdbrief, cmdtools, tagindex, tagdlg, diagnostics, main;
 
@@ -426,11 +426,13 @@ var
   Lang: TLanguage;
   I: Integer;
   Root, Key: string;
+  AllMissing: Boolean;
 begin
   Result := nil;
   if (B = nil) or (B.FileName = '') or B.IsLarge then Exit;
   Lang := B.Language;
   if (Lang = nil) or (Length(Lang.Lsp) = 0) then Exit;
+  AllMissing := True;
   for I := 0 to High(Lang.Lsp) do
   begin
     if Missing.IndexOf(Lang.Lsp[I].Command) >= 0 then Continue;
@@ -439,6 +441,7 @@ begin
       Missing.Add(Lang.Lsp[I].Command);
       Continue;
     end;
+    AllMissing := False;
     Root := FindRoot(B.FileName, Lang.Lsp[I].RootMarkers);
     Key := Lang.Lsp[I].Command + #0 + Root;
     Result := FindSession(Key);
@@ -452,6 +455,8 @@ begin
     end;
     Exit;
   end;
+  // none of the language's servers is installed: tell the user (once)
+  if AllMissing and Start then NoteServerMissing(Lang);
 end;
 
 function LangIdOf(B: TBuffer): string;

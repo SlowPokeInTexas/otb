@@ -350,6 +350,7 @@ const
     'Help'#10 +
     '  Brief Keys &Guide...|welcome'#10 +
     '  &Contents|help_contents'#10 +
+    '  Ex&ternal Programs...|external_programs'#10 +
     '  E&xtension-Specific|help_extension'#10 +
     '  &Search for Help on...|help_search'#10 +
     '  -'#10 +
