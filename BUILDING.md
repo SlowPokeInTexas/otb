@@ -8,7 +8,9 @@
 > macOS has never been tried.
 
 This file covers everything needed to go from a fresh checkout to a running
-otb: the compiler and Lazarus, the libraries otb loads, the tree-sitter
+otb: the compiler used (Free Pascal 3.2.4), Lazarus- an open source IDE designed
+to largely mimic Borland Delphi (but cross-platform and without the multi-thousand dollar
+professional license cost), the libraries otb loads, the tree-sitter
 grammars, the generated source files, and the optional tools: ctags and the
 language servers (gopls, clangd and the rest) that the editor drives.
 
