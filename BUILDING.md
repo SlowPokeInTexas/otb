@@ -12,9 +12,14 @@ otb: the compiler used (Free Pascal 3.2.4), [Lazarus](https://sourceforge.net/pr
 to largely mimic Borland Delphi (but cross-platform and without the multi-thousand dollar
 professional license cost), the libraries otb loads, the tree-sitter
 grammars, the generated source files, and the optional tools: ctags and the
-language servers (gopls, clangd and the rest) that the editor drives.
+language servers (gopls, clangd and the rest) that the editor drives. The 3.2.4 version
+of fpc is a bit of a PITA to get and download; suffice to say you've got to download and
+install Lazarus, then use it to build a project called fpcupdeluxe, which can then
+be used to build and installed FPC 3.2.4 (which you definitely want if you want
+regexs to work correctly). It's late on Wednesday (Dec 2) night and I'll add detailed
+documents on that tomorrow.
 
-## Quick start (Linux)
+## "Quick" start (Linux)
 
 Install Lazarus with FPC 3.2.4 and a C compiler
 ([section 1](#1-compiler-and-lazarus-required)), then:

@@ -1,5 +1,8 @@
 # OTB — a Brief-style editor
 
+## Disclaimer: This is pre-alpha. There's a lot of stuff that doesn't work or is quirky.
+I expect that to gradually improve over time.
+
 A multi-window text editor that mimics the behaviour and default keystrokes of
 the Brief editor, with a Multi-Edit style menu. It is written in Free Pascal and
 is built in the Lazarus IDE.
@@ -10,7 +13,13 @@ the same Pascal routines the commands use, so a
 script behaves exactly like the editor, and a Lua command can replace or wrap
 any built-in one. The editor runs no Lua unless you give it some.
 
-Plain LCL/FCL throughout; GTK2 (Linux) and Win32 are the targets.
+Plain LCL/FCL throughout; GTK2 (Linux) and Win32 are the targets. Eventually Mac
+should work too, but I don't own any Macs so it might fall upon someone else to get that
+working.
+
+## Binary distributions
+Sometime on Thursday 12/3/2026 I'll be adding releases with pre-built binaries for Linux at
+least to spare people the painful build process.
 
 ## Layout
 
