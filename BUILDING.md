@@ -8,7 +8,7 @@
 > macOS has never been tried.
 
 This file covers everything needed to go from a fresh checkout to a running
-otb: the compiler used (Free Pascal 3.2.4), Lazarus- an open source IDE designed
+otb: the compiler used (Free Pascal 3.2.4), [Lazarus](https://sourceforge.net/projects/lazarus/files/Lazarus%20Linux%20x86_64%20RPM/Lazarus%204.8/lazarus-project-4.8-0.x86_64.rpm/download)- an open source IDE designed
 to largely mimic Borland Delphi (but cross-platform and without the multi-thousand dollar
 professional license cost), the libraries otb loads, the tree-sitter
 grammars, the generated source files, and the optional tools: ctags and the
