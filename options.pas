@@ -85,8 +85,8 @@ const
     'gutter', 'outline', 'problems', 'lsp', 'treesitter', 'auto_tags',
     'outline_tags', 'outline_files', 'message_pane', 'project_pane',
     'fold_gutter', 'persistent_blocks', 'syntax');
-  IntNames: array[0..4] of string = ('font_size', 'tab_width', 'large_file_mb',
-    'large_window_mb', 'right_margin');
+  IntNames: array[0..5] of string = ('font_size', 'tab_width', 'large_file_mb',
+    'large_window_mb', 'right_margin', 'tag_threads');
   ColorNames: array[0..11] of string = ('bg', 'fg', 'sel_bg', 'sel_fg',
     'title_bg', 'title_fg', 'active_title_bg', 'active_title_fg', 'find_bg',
     'find_fg', 'gutter_bg', 'gutter_fg');
@@ -154,6 +154,7 @@ begin
   else if N = 'large_file_mb' then Result := IntToStr(LargeFileThreshold div (1024 * 1024))
   else if N = 'large_window_mb' then Result := IntToStr(LargeWindowBytes div (1024 * 1024))
   else if N = 'right_margin' then Result := IntToStr(O^.RightMargin)
+  else if N = 'tag_threads' then Result := IntToStr(TagThreads)
   else if N = 'dialogs' then Result := BoolValue(MainForm.UseDialogs)
   else if N = 'auto_reload' then Result := BoolValue(AutoReload)
   else if N = 'single_instance' then Result := BoolValue(GetSingleInstance)
@@ -226,6 +227,7 @@ begin
   else if N = 'large_file_mb' then LargeFileThreshold := Int64(Max(1, I)) * 1024 * 1024
   else if N = 'large_window_mb' then LargeWindowBytes := Int64(EnsureRange(I, 1, 256)) * 1024 * 1024
   else if N = 'right_margin' then O^.RightMargin := EnsureRange(I, 10, 1000)
+  else if N = 'tag_threads' then TagThreads := EnsureRange(I, 0, 64)
   else if N = 'dialogs' then
   begin
     MainForm.UseDialogs := B;

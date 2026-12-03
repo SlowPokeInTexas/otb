@@ -79,6 +79,20 @@ return {
         query_file = ctx.dir .. "/queries/" .. name .. ".scm",
       }
     end
+    -- tree-sitter for the tags of edited files: grammars/<name> with the
+    -- tags query queries/<name>-tags.scm, for files matching files (all
+    -- when nil); a language without tags rules gets its tags from ctags
+    local function tags(name, files)
+      return {
+        grammar = ctx.dir .. "/grammars/" .. name,
+        query_file = ctx.dir .. "/queries/" .. name .. "-tags.scm",
+        files = files,
+      }
+    end
+    local function with_tags(t, rules)
+      t.tags = rules
+      return t
+    end
 
     -- language servers: the first one installed is used, once per project
     -- root (the nearest directory holding a root marker)
@@ -107,7 +121,8 @@ return {
     }
 
     ctx.language("c", lang("C", { "*.c", "*.h" }, {
-      treesitter = ts("c"),
+      -- a header may be C++ (classes): headers are read as C++, like ctags
+      treesitter = with_tags(ts("c"), { tags("cpp", { "*.h" }), tags("c") }),
       lsp = servers("c", c_family),
       folds = { braces, cpp_if }, build = "make",
       keywords = c_keywords, types = c_types, constants = c_constants,
@@ -115,7 +130,7 @@ return {
     }))
 
     ctx.language("cpp", lang("C++", { "*.cpp", "*.cc", "*.cxx", "*.hpp", "*.hh", "*.hxx", "*.ino" }, {
-      treesitter = ts("cpp"),
+      treesitter = with_tags(ts("cpp"), { tags("cpp") }),
       lsp = servers("cpp", c_family),
       folds = { braces, cpp_if }, build = "make",
       keywords = concat(c_keywords, w [[

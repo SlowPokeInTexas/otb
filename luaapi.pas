@@ -32,7 +32,7 @@ uses
   Classes, SysUtils, Math, Graphics, Dialogs, Clipbrd, StrUtils, LazFileUtils,
   SynEdit, SynEditTypes, SynEditKeyCmds, SynEditHighlighter, Menus, lua54, main, editorframe, buffers,
   winlayout, mdiwin, keynames, largefile, menubar, edcore, commands, cmdbrief, cmdextra, cmdtools,
-  keymaps, folding, cmdfold, context, languages, syntax, projpane, gutter, msgpane, outline, treesitter, appearance, lsp, bookmarks, filewatch, openfiles, tagindex, taggen, calcdlg, about, diagnostics, options, settings, tagfirst
+  keymaps, folding, cmdfold, context, languages, syntax, projpane, gutter, msgpane, outline, treesitter, appearance, lsp, bookmarks, filewatch, openfiles, tagindex, taggen, calcdlg, about, diagnostics, options, settings, tagfirst, tagfresh
   {$IF laz_fullversion >= 4990000}, LazEditTextAttributes{$ENDIF};
 
 type
@@ -1135,6 +1135,70 @@ end;
 { ---- languages ---- }
 
 { a string or a list of strings in field Field of the table at T }
+{ treesitter.tags (the table on top): a list of {grammar=, entry=,
+  query= or query_file=, files=} rules for tree-sitter tags; the grammar
+  defaults to the language's }
+procedure ReadStrings(L: Plua_State; T: Integer; const Field: string; List: TStrings); forward;
+
+procedure ReadTSTags(L: Plua_State; Lg: TLanguage);
+var
+  I, N: Integer;
+  Src: string;
+  Fs: TStringList;
+begin
+  Lg.TSTags := nil;
+  case lua_getfield(L, -1, 'tags') of
+    LUA_TNIL:
+      begin
+        lua_pop(L, 1);
+        Exit;
+      end;
+    LUA_TTABLE: ;
+  else
+    lua_pop(L, 1);
+    raise Exception.Create('treesitter.tags: a list of tables expected');
+  end;
+  N := lua_rawlen(L, -1);
+  SetLength(Lg.TSTags, N);
+  Fs := TStringList.Create;
+  try
+    for I := 1 to N do
+    begin
+      if lua_rawgeti(L, -1, I) <> LUA_TTABLE then
+      begin
+        lua_settop(L, -3);
+        raise Exception.Create('treesitter.tags: a list of tables expected');
+      end;
+      with Lg.TSTags[I - 1] do
+      begin
+        Grammar := TableStr(L, -1, 'grammar', TableStr(L, -3, 'grammar', ''));
+        Entry := TableStr(L, -1, 'entry', '');
+        if Entry = '' then
+          Entry := 'tree_sitter_' + StringReplace(
+            ChangeFileExt(ExtractFileName(Grammar), ''), '-', '_', [rfReplaceAll]);
+        Query := TableStr(L, -1, 'query', '');
+        Src := TableStr(L, -1, 'query_file', '');
+        if Src <> '' then
+        begin
+          if not FileExists(Src) then
+          begin
+            lua_settop(L, -3);
+            raise Exception.CreateFmt('treesitter.tags: no query file %s', [Src]);
+          end;
+          Query := ReadFileText(Src);
+        end;
+        Fs.Clear;
+        ReadStrings(L, lua_gettop(L), 'files', Fs);
+        Files := Fs.ToStringArray;
+      end;
+      lua_pop(L, 1);
+    end;
+  finally
+    Fs.Free;
+  end;
+  lua_pop(L, 1);
+end;
+
 procedure ReadStrings(L: Plua_State; T: Integer; const Field: string; List: TStrings);
 var
   I, N: Integer;
@@ -1688,6 +1752,7 @@ begin
             Lg.TSNestedComments := TableBool(L, -1, 'nested_comments', False);
             Lg.TSBlankDirectives := TableBool(L, -1, 'blank_directives', False);
             Src := TableStr(L, -1, 'query_file', '');
+            ReadTSTags(L, Lg);
             lua_pop(L, 1);
             if Lg.TSGrammar = '' then raise Exception.Create('treesitter: a grammar path is needed');
             if Lg.TSEntry = '' then
@@ -2351,6 +2416,40 @@ end;
 
 { app.tag_lookup(name) -> { {name, kind, file, line, ...}, ... }: the tags of
   exactly that name, as goto_options (Ctrl+click) lists them }
+{ app.file_tags(file[, text]) -> the file's tags as otb makes them for an
+  edited or saved file: {source = "tree-sitter" | "ctags", missing = a name
+  tree-sitter lacked (then ctags was used), tags = {...}}; text: the file's
+  text (default: its buffer's, else the file's) }
+function app_file_tags(L: Plua_State): Integer;
+var
+  FN, Text, Src, Missing: string;
+  A: TTagEntries;
+  B: TBuffer;
+  I: Integer;
+begin
+  FN := ExpandFileName(ArgStr(L, 1));
+  if (ArgCount(L) >= 2) and not ArgIsNil(L, 2) then Text := ArgStr(L, 2)
+  else
+  begin
+    B := MainForm.Buffers.FindByFile(FN);
+    if B <> nil then Text := B.Master.Lines.Text else Text := ReadFileText(FN);
+  end;
+  A := FileTagsNow(FN, Text, Src, Missing);
+  lua_createtable(L, 0, 3);
+  PushStr(L, Src);
+  lua_setfield(L, -2, 'source');
+  PushStr(L, Missing);
+  lua_setfield(L, -2, 'missing');
+  lua_createtable(L, Length(A), 0);
+  for I := 0 to High(A) do
+  begin
+    PushTag(L, A[I]);
+    lua_rawseti(L, -2, I + 1);
+  end;
+  lua_setfield(L, -2, 'tags');
+  Result := 1;
+end;
+
 function app_tag_lookup(L: Plua_State): Integer;
 var
   A: TTagEntries;
@@ -4140,6 +4239,7 @@ begin
   H.RegisterFunc('app', 'stop_tags', @app_stop_tags);
   H.RegisterFunc('app', 'tag_search', @app_tag_search);
   H.RegisterFunc('app', 'tag_lookup', @app_tag_lookup);
+  H.RegisterFunc('app', 'file_tags', @app_file_tags);
   H.RegisterFunc('app', 'tag_preview', @app_tag_preview);
   H.RegisterFunc('app', 'tag_goto', @app_tag_goto);
   H.RegisterFunc('app', 'tag_files', @app_tag_files);

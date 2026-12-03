@@ -81,6 +81,10 @@ function LoadTagIndex(const FileName: string): ITagIndex;
 function TagSourceKey(const FileName: string): string;
 { the index of ctags' output, its file names relative to Dir }
 function ParseTagsFile(const FileName, Dir: string): ITagIndex;
+{ an index of Entries (made some other way than ctags: tree-sitter), as if
+  ctags had written them; their file names are absolute. It has FileName
+  even when Entries is empty, so it stands in for that file's stored tags. }
+function TagIndexOf(const FileName: string; const Entries: TTagEntries): ITagIndex;
 { FileName is a context database (not a tags file) }
 function IsTagDb(const FileName: string): Boolean;
 { the directory a source's tags are for }
@@ -89,6 +93,15 @@ function TagSourceDir(const FileName: string): string;
 function TagSourceIn(const Dir: string): string;
 { a source got new tags: read it again }
 procedure ForgetTagIndex(const FileName: string);
+
+type
+  { a background reload finished (main thread); Installed: its new index is
+    in use (False: the source was forgotten meanwhile, or could not be read) }
+  TTagReloaded = procedure(const FileName: string; Installed: Boolean) of object;
+
+{ reads a source again on a thread, the one in use serving lookups until
+  the new one is ready; then Done (main thread). Main thread only. }
+procedure ReloadTagIndex(const FileName: string; Done: TTagReloaded);
 { FN is a tags file (or empty), not some other file called tags }
 function LooksLikeTags(const FN: string): Boolean;
 
@@ -152,6 +165,8 @@ type
     function NameOf(I: Integer): string;
   public
     constructor Create(const FileName, Dir: string);
+    { from a tags file's text }
+    constructor CreateText(const AText, Dir: string);
     destructor Destroy; override;
     function Count: Integer;
     function Entry(I: Integer): TTagEntry;
@@ -170,6 +185,20 @@ type
     Size, Age: Int64;     // a tags file
     Stamp: string;        // a database
     Index: ITagIndex;
+    Pinned: Integer;      // reloads running: Index serves as it is
+  end;
+
+  { reads a source on a thread for ReloadTagIndex }
+  TIndexLoader = class(TThread)
+  private
+    FFileName: string;
+    FEpoch: Integer;
+    FIndex: ITagIndex;
+    FDone: TTagReloaded;
+    FRan: Boolean;        // Finish has run: free to free
+    procedure Finish;
+  protected
+    procedure Execute; override;
   end;
 
   TStamp = record
@@ -182,6 +211,8 @@ var
   CacheLock: TRTLCriticalSection;
   Cache: array of TCached;
   Stamps: array of TStamp;
+  Epoch: Integer;             // raised by ForgetTagIndex: older reloads lose
+  Loaders: TList;             // TIndexLoader running or waiting to finish
 
 function FileKey(const FileName: string): string;
 begin
@@ -226,6 +257,16 @@ begin
   finally
     F.Free;
   end;
+  Parse;
+end;
+
+constructor TTagIndex.CreateText(const AText, Dir: string);
+begin
+  inherited Create;
+  FDir := IncludeTrailingPathDelimiter(Dir);
+  FFiles := TStringList.Create;
+  FIds := TIntDict.Create;
+  FText := AText;
   Parse;
 end;
 
@@ -816,6 +857,55 @@ begin
   Result := TTagIndex.Create(FileName, Dir);
 end;
 
+{ E as a line of a tags file (as Entry reads it back) }
+function TagFileLine(const E: TTagEntry): string;
+
+  // a field's value: tabs and line breaks are not allowed, \ is a backslash
+  function Fld(const V: string): string;
+  begin
+    Result := StringReplace(V, '\', '\\', [rfReplaceAll]);
+    Result := StringReplace(StringReplace(StringReplace(Result, #9, ' ', [rfReplaceAll]),
+      #13, ' ', [rfReplaceAll]), #10, ' ', [rfReplaceAll]);
+  end;
+
+var
+  Pat: string;
+begin
+  if E.Pattern <> '' then
+  begin
+    Pat := StringReplace(E.Pattern, '\', '\\', [rfReplaceAll]);
+    Pat := StringReplace(Pat, '/', '\/', [rfReplaceAll]);
+    if E.WholeLine then Pat := '/^' + Pat + '$/' else Pat := '/^' + Pat + '/';
+  end
+  else
+    Pat := IntToStr(E.Line);
+  Result := E.Name + #9 + E.FileName + #9 + Pat + ';"' + #9 + 'kind:' + Fld(E.Kind);
+  if E.Line > 0 then Result := Result + #9'line:' + IntToStr(E.Line);
+  if E.EndLine > 0 then Result := Result + #9'end:' + IntToStr(E.EndLine);
+  if E.Signature <> '' then Result := Result + #9'signature:' + Fld(E.Signature);
+  if E.Scope <> '' then Result := Result + #9'scope:s:' + Fld(E.Scope);
+end;
+
+function TagIndexOf(const FileName: string; const Entries: TTagEntries): ITagIndex;
+var
+  SB: TStringBuilder;
+  I: Integer;
+  Ix: TTagIndex;
+begin
+  SB := TStringBuilder.Create;
+  try
+    for I := 0 to High(Entries) do
+      if (Entries[I].Name <> '') and (Pos(#9, Entries[I].Name) = 0) then
+        SB.Append(TagFileLine(Entries[I])).Append(#10);
+    Ix := TTagIndex.CreateText(SB.ToString, ExtractFileDir(FileName));
+    // a file with no tags left still hides its stored ones
+    Ix.AddFile(FileName);
+    Result := Ix;
+  finally
+    SB.Free;
+  end;
+end;
+
 function LoadTagIndex(const FileName: string): ITagIndex;
 var
   I, Old: Integer;
@@ -829,6 +919,9 @@ begin
   Stamp := '';
   EnterCriticalSection(CacheLock);
   try
+    for I := 0 to High(Cache) do
+      if (Cache[I].FileName = FileName) and (Cache[I].Pinned > 0) then
+        Exit(Cache[I].Index);
     if IsTagDb(FileName) then
     begin
       Stamp := TagStamp(FileName);
@@ -879,9 +972,89 @@ begin
       if Cache[I].FileName = FileName then Delete(Cache, I, 1);
     for I := High(Stamps) downto 0 do
       if Stamps[I].FileName = FileName then Delete(Stamps, I, 1);
+    Inc(Epoch);
   finally
     LeaveCriticalSection(CacheLock);
   end;
+end;
+
+procedure TIndexLoader.Execute;
+begin
+  try
+    if IsTagDb(FFileName) or LooksLikeTags(FFileName) then
+      FIndex := TTagIndex.Create(FFileName, TagSourceDir(FFileName));
+  except
+    FIndex := nil;
+  end;
+  Queue(@Finish);
+end;
+
+procedure TIndexLoader.Finish;
+var
+  I, K: Integer;
+  Ok: Boolean;
+begin
+  Ok := False;
+  EnterCriticalSection(CacheLock);
+  try
+    K := -1;
+    for I := 0 to High(Cache) do
+      if Cache[I].FileName = FFileName then K := I;
+    if K >= 0 then Cache[K].Pinned := Max(0, Cache[K].Pinned - 1);
+    if (FIndex <> nil) and (FEpoch = Epoch) then
+    begin
+      if K < 0 then
+      begin
+        if Length(Cache) >= CacheMax then Delete(Cache, 0, 1);
+        SetLength(Cache, Length(Cache) + 1);
+        K := High(Cache);
+        Cache[K].FileName := FFileName;
+        Cache[K].Pinned := 0;
+      end;
+      Cache[K].Index := FIndex;
+      Cache[K].Size := FileSizeUtf8(FFileName);
+      Cache[K].Age := FileAgeUTF8(FFileName);
+      Cache[K].Stamp := TTagIndex(FIndex).FStamp;
+      // the stamp is read again, not judged by the file's size and age
+      for I := High(Stamps) downto 0 do
+        if Stamps[I].FileName = FFileName then Delete(Stamps, I, 1);
+      Ok := True;
+    end;
+  finally
+    LeaveCriticalSection(CacheLock);
+  end;
+  FIndex := nil;
+  FRan := True;
+  if Assigned(FDone) then FDone(FFileName, Ok);
+end;
+
+procedure ReloadTagIndex(const FileName: string; Done: TTagReloaded);
+var
+  I: Integer;
+  T: TIndexLoader;
+begin
+  // the finished ones go
+  for I := Loaders.Count - 1 downto 0 do
+    if TIndexLoader(Loaders[I]).FRan then
+    begin
+      TIndexLoader(Loaders[I]).WaitFor;
+      TIndexLoader(Loaders[I]).Free;
+      Loaders.Delete(I);
+    end;
+  T := TIndexLoader.Create(True);
+  T.FreeOnTerminate := False;
+  T.FFileName := FileName;
+  T.FDone := Done;
+  EnterCriticalSection(CacheLock);
+  try
+    T.FEpoch := Epoch;
+    for I := 0 to High(Cache) do
+      if Cache[I].FileName = FileName then Inc(Cache[I].Pinned);
+  finally
+    LeaveCriticalSection(CacheLock);
+  end;
+  Loaders.Add(T);
+  T.Start;
 end;
 
 function TagSourceIn(const Dir: string): string;
@@ -1205,10 +1378,28 @@ begin
   SetLength(Result, N);
 end;
 
+procedure EndLoaders;
+var
+  I: Integer;
+  T: TIndexLoader;
+begin
+  // reloads still running at exit: wait for them, and drop what they queued
+  for I := Loaders.Count - 1 downto 0 do
+  begin
+    T := TIndexLoader(Loaders[I]);
+    T.WaitFor;
+    TThread.RemoveQueuedEvents(T);
+    T.Free;
+  end;
+  Loaders.Free;
+end;
+
 initialization
   InitCriticalSection(CacheLock);
+  Loaders := TList.Create;
 
 finalization
+  EndLoaders;
   Cache := nil;
   Stamps := nil;
   DoneCriticalSection(CacheLock);

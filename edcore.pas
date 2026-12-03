@@ -128,6 +128,9 @@ procedure SaveBufferAs(B: TBuffer; const FileName: string);
 var
   { a buffer was written to FileName (taggen.pas updates its tags) }
   OnFileSaved: procedure(const FileName: string) = nil;
+  { a buffer is about to be written to FileName: the file still has its old
+    text (tagfresh.pas reads it) }
+  OnFileSaving: procedure(const FileName: string) = nil;
 procedure SetBufferFileName(B: TBuffer; const FileName: string);
 procedure UpdateAllTitles;
 
@@ -829,6 +832,12 @@ end;
 procedure SaveBufferAs(B: TBuffer; const FileName: string);
 begin
   if FileName = '' then Fail('buffer has no file name');
+  if Assigned(OnFileSaving) then
+  try
+    OnFileSaving(ExpandFileName(FileName));
+  except
+    // a hook must not stop a save
+  end;
   B.SaveToFile(ExpandFileName(FileName));
   UpdateAllTitles;
   // the fold pattern file applies when it is saved

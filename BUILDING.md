@@ -107,6 +107,9 @@ built with.
 
 ## 2. Libraries otb uses at run time
 
+Universal Ctags is a program otb runs, not a library: see
+[section 6](#6-optional-programs-the-editor-uses).
+
 **SQLite is built in.** Its source, the SQLite amalgamation (version
 3.54.1, public domain), is in `third_party/sqlite/` with its
 [license note](third_party/sqlite/LICENSE.md). `tools/build-sqlite.sh`
@@ -234,9 +237,33 @@ directory (`~/.config/OTB/plugins`). A system-wide install can therefore use
 None of these are needed to **build** otb. Each one turns on a feature at
 run time, and otb says so in the Messages pane when it is missing.
 
+**Universal Ctags** (`ctags`) is the one to install first: it is optional,
+but every tag feature needs it.
+otb starts and edits without it; what changes is:
+
+- no tags are made: **Tools > Generate Tags**, `tag_scan_*` and the automatic
+  tags (`auto_tags`) report that ctags could not be run;
+- so nothing that reads tags has any to read: Go to Symbol and the other tag
+  lookups, tags-first Find, Replace and File Find (they are plain text
+  searches), `goto_definition` without a language server, the outline's
+  symbols from other files, and the up-to-date tags of edited files;
+- the outline still works, from tree-sitter or the language's patterns.
+
+Install it from the system's packages: `sudo dnf install ctags` (Fedora),
+`sudo apt install universal-ctags` (Debian / Ubuntu); on Windows (untested)
+a `ctags.exe` from the Universal Ctags Windows builds, on the PATH. It must
+be **Universal** Ctags (otb is developed with 6.2.1): otb asks it for end
+lines (`--fields=+e`) and for the list of files it would tag
+(`--print-language`, for tagging on several threads), and Exuberant Ctags has
+neither. `tag_configure` sets the command tags are made with, and option
+`outline_ctags` the one the outline runs.
+
+`./build.sh` checks for it with the packages it needs (and `--install-deps`
+installs it), but the build itself never runs it.
+
 | Program                                                    | Turns on                                                            | Install (Fedora; other systems similar)                                             |
 | ---------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Universal Ctags (`ctags`)                                  | tag generation, Go to Symbol, the outline's fallback                | `sudo dnf install ctags` (Debian: `universal-ctags`). Exuberant Ctags is not enough |
+| Universal Ctags (`ctags`), see above                       | every tag feature (generating, lookups, tags-first searches), the outline's fallback | `sudo dnf install ctags` (Debian: `universal-ctags`). Exuberant Ctags is not enough |
 | `git`                                                      | the `vcs_*` commands (no menu for now), `tools/build-treesitter.sh` | `sudo dnf install git`                                                              |
 | a terminal (`$TERMINAL`, `x-terminal-emulator` or `xterm`) | the `shell` command                                                 | any                                                                                 |
 

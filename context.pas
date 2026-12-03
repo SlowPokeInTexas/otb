@@ -319,7 +319,9 @@ const
     '  gen INTEGER, id INTEGER, path TEXT, PRIMARY KEY (gen, id));' +
     'CREATE TABLE IF NOT EXISTS tags (' +
     '  gen INTEGER, file INTEGER, name TEXT, pattern TEXT, whole INTEGER,' +
-    '  kind TEXT, scope TEXT, signature TEXT, line INTEGER, end_line INTEGER);';
+    '  kind TEXT, scope TEXT, signature TEXT, line INTEGER, end_line INTEGER);' +
+    // one file's tags (an edited file's are replaced when it is saved)
+    'CREATE INDEX IF NOT EXISTS tags_file ON tags(gen, file);';
 
 function ContextDbOf(const Dir: string): string;
 begin

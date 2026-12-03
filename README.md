@@ -37,7 +37,8 @@ Plain LCL/FCL throughout; GTK2 (Linux) and Win32 are the targets.
 | `bracenav.pas` | Block navigation (braces; Pascal begin..end, repeat..until) and word completion from the file |
 | `msgpane.pas` | The message pane: Messages, Errors, Console and Find tabs in a collapsible panel above the status bar |
 | `findpane.pas` | The message pane's Find tab: a page per File Find, its files and matches, Open All |
-| `tagfresh.pas` | Tags that keep up with editing: changed files are tagged again from their text now |
+| `tagfresh.pas` | Tags that keep up with editing: changed files are tagged again from their text now; a saved file's tags go into the context database |
+| `tstags.pas` | A file's tags from tree-sitter (`treesitter.tags` rules), with the check that falls back to ctags |
 | `projpane.pas` | The project pane: the start directory's files in a collapsible tree left of the editing windows |
 | `oskeys.pas` | The desktop's own keyboard shortcuts (KDE, GNOME, Windows) for the Keyboard dialog and Find Key |
 | `context.pas` | Editing context: the session and per-file context in `.otb/context.db` (SQLite) |
@@ -84,12 +85,32 @@ SQLite is built into otb (`third_party/sqlite`, public domain); no system
 SQLite library is used to run it, but building it needs a C compiler (below).
 See [BUILDING.md](BUILDING.md).
 
+**Universal Ctags** (`ctags`) is optional, but every tag feature needs it.
+otb starts and edits without it; what changes is:
+
+- no tags are made: **Tools > Generate Tags**, `tag_scan_*` and the automatic
+  tags (`auto_tags`) report that ctags could not be run;
+- so nothing that reads tags has any to read: Go to Symbol and the other tag
+  lookups, tags-first Find, Replace and File Find (they are plain text
+  searches), `goto_definition` without a language server, the outline's
+  symbols from other files, and the up-to-date tags of edited files;
+- the outline still works, from tree-sitter or the language's patterns.
+
+Install it from the system's packages: `sudo dnf install ctags` (Fedora),
+`sudo apt install universal-ctags` (Debian / Ubuntu); on Windows (untested)
+a `ctags.exe` from the Universal Ctags Windows builds, on the PATH. It must
+be **Universal** Ctags (otb is developed with 6.2.1): otb asks it for end
+lines (`--fields=+e`) and for the list of files it would tag
+(`--print-language`, for tagging on several threads), and Exuberant Ctags has
+neither. `tag_configure` sets the command tags are made with, and option
+`outline_ctags` the one the outline runs.
+
 Optional, each used only by the feature named:
 
 | Program / library | Used by | Without it |
 |---|---|---|
 | tree-sitter runtime and grammars (built by `tools/build-treesitter.sh`) | the outline's parser | the outline uses ctags or the patterns |
-| Universal ctags (`ctags`) | the outline (fallback) and the tag commands | patterns; no tag files |
+| Universal ctags (`ctags`; see above) | every tag feature: generating tags, Go to Symbol and tag lookups, tags-first searches; the outline's fallback | no tags: searches are text searches; the outline uses tree-sitter or the patterns |
 | a language server per language (`gopls`, `clangd`, `pyright-langserver`, ...; see [Language servers](#language-servers)) | go to definition, references, symbol info, Ctrl+click | `goto_definition` uses a ctags tags file, if any |
 | `git` | the `vcs_*` commands (not on the menu for now) | they fail with a message |
 | `x-terminal-emulator` / `$TERMINAL` / `xterm` | the `shell` command (Linux) | no terminal opens |
@@ -1268,6 +1289,19 @@ commands) editing is off in every window, and the status bar says `Locked`;
 Esc stops it. `tag_scan_file` and `tag_scan_wildcard` replace the tags of the
 files they read. The outline shows the new tags at once.
 
+**A whole tree is tagged on several threads.** ctags lists the files it would
+tag (`--print-language`, so your ctags excludes and options still apply), the
+files are shared out by size, and each thread runs its own ctags on its
+share, reads the tags and saves them in a scratch database of its own. When
+all are done the shares are copied into `.otb/context.db` as one new
+generation, and the old tags are dropped; until then lookups use the old
+ones, and stopping leaves them as they were. The status bar says how many
+threads it took. Option `tag_threads` (File > Settings > Tags) sets how many:
+`0` (the default) one per CPU core, half that for tags made in the
+background, at most 16; `1` a single `ctags -R`. A tree under 200 files gets
+one ctags. On a 32-core machine a tree of 39,000 files (1.3 million tags)
+went from about 13 s to 3 s.
+
 **File > Settings > Generate Tags for New Directories** (`toggle_auto_tags`, option
 `auto_tags`, off by default, remembered in `autotags` in the configuration
 directory) generates tags in the background when otb is started in a
@@ -1294,12 +1328,33 @@ tags...* meanwhile, and a line in the Messages tab says what changed. With
 `auto_tags` off, the stored tags change only when you generate or scan them.
 
 **Edited files are always current**, whatever `auto_tags` says. A file open
-with unsaved changes, or saved since its tags were made, is tagged again from
-its text as it is now (ctags on a copy, when a lookup first needs it, and
-again only after the next change). Going to a tag, Ctrl+click, the symbol
-lists and the tags-first searches use those tags in place of the file's
-stored ones, so a renamed symbol is found under its new name and no longer
-under the old one, and a definition that moved is found where it is now.
+with unsaved changes is tagged again from its text as it is now (when a
+lookup first needs it, and again only after the next change). Going to a
+tag, Ctrl+click, the symbol lists and the tags-first searches use those tags
+in place of the file's stored ones, so a renamed symbol is found under its
+new name and no longer under the old one, and a definition that moved is
+found where it is now.
+
+**Saving a file writes its new tags into `.otb/context.db` at once**,
+replacing that file's rows, so they last without a re-tag of the tree. A
+line in the Messages tab says how many tags and where they came from.
+Lookups use the saved file's new tags at once, while the tree's index is
+read again on a thread (about a second for a large tree): there is no pause
+after a save, and saves made meanwhile are taken in by one more read. If
+tags are being generated for the tree at that moment, the file is tagged
+again from its text until they are done, as before.
+
+For C and C++ (and C `*.h` headers, read as C++ so classes in headers are
+found) a file's tags come from **tree-sitter**: a few milliseconds a file,
+with the same names, kinds, lines, ends, scopes and signatures ctags gives.
+The rules are `plugins/clike/queries/c-tags.scm` and `cpp-tags.scm`, named
+in a language's `treesitter.tags` (see the C plugin). Where a macro hides a
+declaration from the grammar, tree-sitter would miss names ctags found in
+that file; otb notes those names (from the file as last saved) and uses
+ctags for that file whenever one of them is still in its text. Other
+languages use ctags on a copy of the text. From Lua,
+`app.file_tags(file[, text])` returns `{source, missing, tags}` as otb makes
+them.
 
 Only one generation runs at a time, also among several running otbs.
 Background ones wait their turn; a command that would start another one says
@@ -1569,7 +1624,7 @@ first), `replace_in_files(pat, repl[, mask[, dir[, recursive]]])` → count
 
 Options: `font_name`, `font_size`, `tab_width`, `right_margin`,
 `line_numbers`, `auto_indent`, `tabs_to_spaces`, `persistent_blocks`,
-`fold_gutter`, `gutter`, `project_pane`, `outline`, `treesitter` (tree-sitter for the outline), `outline_ctags` (the ctags program; `""` never uses it), `auto_tags` (generate tags in the background for new directories and keep tags up to date as files change, default off), `outline_tags` (add symbols from tags to the outline, default on), `message_pane`, `context` (editing context on or off), `dialogs` (prompts
+`fold_gutter`, `gutter`, `project_pane`, `outline`, `treesitter` (tree-sitter for the outline), `outline_ctags` (the ctags program; `""` never uses it), `auto_tags` (generate tags in the background for new directories and keep tags up to date as files change, default off), `tag_threads` (how many ctags tag a whole tree at once; 0, the default: one per core, at most 16), `outline_tags` (add symbols from tags to the outline, default on), `message_pane`, `context` (editing context on or off), `dialogs` (prompts
 as dialogs, default on; see Dialogs), `auto_reload` (files changed outside the editor, default on), `single_instance` (take files from other starts of otb, default on), `large_file_mb`, `large_window_mb`, the colours `bg`, `fg`, `sel_bg`,
 `sel_fg`, `find_bg`, `find_fg`, `title_bg`, `title_fg`, `active_title_bg`, `active_title_fg`,
 `gutter_bg`, `gutter_fg` (`"#RRGGBB"` or LCL colour names), `color_template`,

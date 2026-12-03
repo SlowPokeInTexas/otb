@@ -267,6 +267,8 @@ function BuildOutline(B: TBuffer; out Source: string): TSymbolArray;
 { B's syntax tree from its language's tree-sitter grammar (to help write
   outline queries); '' with Err when there is none }
 function SyntaxTree(B: TBuffer; out Err: string): string;
+{ where the tree-sitter runtime is looked for (beside otb), set once }
+procedure SetTSSearchDirs;
 
 var
   OutlineView: TOutlineView = nil;

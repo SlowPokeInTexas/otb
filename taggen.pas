@@ -41,6 +41,10 @@ uses
 
 var
   CtagsCmd: string = 'ctags';
+  { how many ctags run at once on a whole tree, each on a share of its files
+    (option tag_threads); 0: as many as the CPU has (half for jobs in the
+    background), at most 16 }
+  TagThreads: Integer = 0;
 
 { writes Dir's tags anew for the whole tree below it (ctags -R), with editing
   locked meanwhile. Returns the number of tags, or -1 when the user stopped
@@ -56,6 +60,15 @@ procedure BackgroundTags(const Dir: string);
 procedure AutoTagDir(const Dir: string);
 { the directory tags are being generated for ('' none) }
 function TagsRunning: string;
+
+{ the names FileName has in the tags of the context database Db (the
+  present generation); nil when it has none, or there are none }
+function DbFileTagNames(const Db, FileName: string): TStringArray;
+{ FileName's tags in Db (the present generation) become Tags, at once.
+  False, with Err, when they cannot: no tags in Db, or a job is making them
+  anew (its generation will have the file) }
+function SaveFileTags(const Db, FileName: string; const Tags: TTagEntries;
+  out Err: string): Boolean;
 { stops the running job and drops the queue; False when there was none }
 function StopTags: Boolean;
 { the same on exit, waiting for the thread }
@@ -81,7 +94,11 @@ uses
 const
   // line numbers, whole kind names, signatures and end lines
   TagFields = ' --fields=+nKSe --exclude=' + ContextDirName + ' ';
-  BatchSize = 4000;
+  // rows per transaction when writing or purging tags: big enough that the
+  // commits cost little, small enough that a save waits only a moment
+  BatchSize = 50000;
+  MaxAutoThreads = 16;
+  MinFilesPerThread = 100;   // fewer files: not worth another ctags
   RetryMs = 3000;
   SaveDelay = 1000;        // ms after the last save before its files are re-tagged
   RefreshEvery = 30000;    // ms between looks for files changed outside otb
@@ -108,6 +125,13 @@ type
     destructor Destroy; override;
   end;
 
+  { a share of a tree's tags, saved by its thread in a database of its own }
+  TPartFile = record
+    DbFile: string;
+    Files, Count: Integer;
+  end;
+  TPartFiles = array of TPartFile;
+
   TTagJob = class(TThread)
   private
     // what to do
@@ -125,6 +149,7 @@ type
     FBegan, FTold: Boolean; // past the Covered test; the user was told
     FOver, FStopped, FSkipped, FLocked: Boolean;
     FCount, FFiles: Integer;
+    FThreads: Integer;      // the ctags that tagged the tree at once (0, 1: one)
     FError: string;
     FStart, FTook: QWord;
     FLock: THandle;
@@ -133,9 +158,11 @@ type
     procedure ReleaseLock;
     function Covered: Boolean;
     procedure RunCtags;
+    function TreeParts(out Res: TPartFiles): Boolean;
+    procedure WriteParts(const Res: TPartFiles);
     function MetaInt(const Key: string): Int64;
     procedure Purge(Keep: Int64);
-    procedure WriteAll(Old, New: ITagIndex);
+    procedure WriteAll(Old: ITagIndex; const News: TTagIndexes);
     procedure WriteScan(New: ITagIndex; Gen: Int64);
     procedure SetMeta(const Key, Value: string);
     function RelPath(const FN: string): string;
@@ -147,6 +174,20 @@ type
     procedure Execute; override;
   public
     destructor Destroy; override;
+  end;
+
+  { one ctags on a share of a tree's files: reads what it wrote and saves the
+    tags in a database of its own (Res), for the job to copy in at the end }
+  TTagPart = class(TThread)
+  private
+    FDir, FProg, FCmd, FOut: string;
+    FStop: PBoolean;
+    FRes: TPartFile;
+    FError: string;
+    FStopped: Boolean;
+    procedure Save(Ix: ITagIndex);
+  protected
+    procedure Execute; override;
   end;
 
   TTagTimer = class
@@ -251,18 +292,20 @@ begin
   end;
 end;
 
-procedure TTagJob.RunCtags;
+{ runs Cmd (Prog with its arguments) in Dir through the shell; False when
+  Stop^ ended it; raises when it fails }
+function RunTool(const Dir, Prog: string; Cmd: string; Stop: PBoolean): Boolean;
 var
   P: TProcess;
   Buf: array[0..4095] of Byte;
   N, Code: Integer;
-  Outp, S, Cmd: string;
+  Outp, S: string;
 begin
-  Cmd := FCmd + TagFields + '-f ' + ShellQuote(FTemp) + ' ' + FArgs;
+  Result := False;
   Outp := '';
   P := TProcess.Create(nil);
   try
-    P.CurrentDirectory := FDir;
+    P.CurrentDirectory := Dir;
     {$IFDEF WINDOWS}
     P.Executable := GetEnvironmentVariable('COMSPEC');
     if P.Executable = '' then P.Executable := 'cmd.exe';
@@ -272,17 +315,16 @@ begin
     P.Executable := '/bin/sh';
     P.Parameters.Add('-c');
     // ctags in the shell's place, so that stopping it stops ctags
-    if Pos('=', Copy(FCmd, 1, Pos(' ', FCmd + ' '))) = 0 then Cmd := 'exec ' + Cmd;
+    if Pos('=', Copy(Prog, 1, Pos(' ', Prog + ' '))) = 0 then Cmd := 'exec ' + Cmd;
     {$ENDIF}
     P.Parameters.Add(Cmd);
     P.Options := [poUsePipes, poStderrToOutPut, poNoConsole];
     P.Execute;
     repeat
-      if FStop then
+      if Stop^ then
       begin
         P.Terminate(1);
         P.WaitOnExit;
-        FStopped := True;
         Exit;
       end;
       N := 0;
@@ -302,9 +344,356 @@ begin
     P.Free;
   end;
   if Code <> 0 then
-    raise Exception.CreateFmt('%s failed (exit %d): %s', [FCmd, Code, Trim(Copy(Outp, 1, 200))]);
+    raise Exception.CreateFmt('%s failed (exit %d): %s', [Prog, Code, Trim(Copy(Outp, 1, 200))]);
+  Result := True;
+end;
+
+procedure TTagJob.RunCtags;
+begin
+  if not RunTool(FDir, FCmd, FCmd + TagFields + '-f ' + ShellQuote(FTemp) + ' ' + FArgs, @FStop) then
+  begin
+    FStopped := True;
+    Exit;
+  end;
   if not FileExists(FTemp) then
     raise Exception.CreateFmt('%s wrote no tags for %s.', [FCmd, FDir]);
+end;
+
+const
+  PartSchema =
+    'CREATE TABLE f (id INTEGER PRIMARY KEY, path TEXT);' +
+    'CREATE TABLE t (file INTEGER, name TEXT, pattern TEXT, whole INTEGER, kind TEXT,' +
+    ' scope TEXT, signature TEXT, line INTEGER, end_line INTEGER);';
+
+procedure TTagPart.Save(Ix: ITagIndex);
+var
+  Db: TCtxDb;
+  St, SF: TCtxStmt;
+  Map: array of Integer;
+  I, Id: Integer;
+  E: TTagEntry;
+  D, FN: string;
+begin
+  if FileExists(FRes.DbFile) then SysUtils.DeleteFile(FRes.DbFile);
+  D := IncludeTrailingPathDelimiter(FDir);
+  Db := TCtxDb.Open(FRes.DbFile);
+  try
+    // a scratch file: no journal, no waiting for the disk
+    Db.Exec('PRAGMA journal_mode=OFF');
+    Db.Exec('PRAGMA synchronous=OFF');
+    Db.Exec(PartSchema);
+    Db.Exec('BEGIN');
+    St := Db.Prepare('INSERT INTO t VALUES (?,?,?,?,?,?,?,?,?)');
+    SF := Db.Prepare('INSERT INTO f VALUES (?,?)');
+    try
+      SetLength(Map, Ix.FileCount);
+      for I := 0 to Ix.Count - 1 do
+      begin
+        if (I and $FFFF = 0) and FStop^ then
+        begin
+          FStopped := True;
+          Exit;
+        end;
+        Id := Ix.FileIdOf(I);
+        if Map[Id] = 0 then
+        begin
+          Inc(FRes.Files);
+          Map[Id] := FRes.Files;
+          FN := Ix.FileOfId(Id);
+          if AnsiStartsStr(D, FN) then FN := Copy(FN, Length(D) + 1, MaxInt);
+          SF.Reset;
+          SF.Bind(1, Int64(FRes.Files));
+          SF.Bind(2, FN);
+          SF.Step;
+        end;
+        E := Ix.Entry(I);
+        St.Reset;
+        St.Bind(1, Int64(Map[Id]));
+        St.Bind(2, E.Name);
+        St.Bind(3, E.Pattern);
+        St.Bind(4, Int64(Ord(E.WholeLine)));
+        St.Bind(5, E.Kind);
+        St.Bind(6, E.Scope);
+        St.Bind(7, E.Signature);
+        St.Bind(8, Int64(E.Line));
+        St.Bind(9, Int64(E.EndLine));
+        St.Step;
+        Inc(FRes.Count);
+      end;
+    finally
+      St.Free;
+      SF.Free;
+    end;
+    Db.Exec('COMMIT');
+  finally
+    Db.Free;
+  end;
+end;
+
+procedure TTagPart.Execute;
+var
+  Ix: ITagIndex;
+begin
+  try
+    if not RunTool(FDir, FProg, FCmd, FStop) then
+      FStopped := True
+    else if not FileExists(FOut) then
+      raise Exception.CreateFmt('%s wrote no tags.', [FProg])
+    else if not FStop^ then
+    begin
+      Ix := ParseTagsFile(FOut, FDir);
+      SysUtils.DeleteFile(FOut);   // read: its space back before saving
+      Save(Ix);
+    end;
+  except
+    on E: Exception do FError := E.Message;
+  end;
+  Ix := nil;
+  if FileExists(FOut) then SysUtils.DeleteFile(FOut);
+end;
+
+{ the CPU's cores. FPC 3.2 says 1 on Linux: there the kernel's list of the
+  online ones ("0-31", "0,2-5") }
+function CpuCount: Integer;
+var
+  S, R: string;
+  P, Dash, A, B: Integer;
+  {$IFDEF LINUX}
+  F: TextFile;
+  {$ENDIF}
+begin
+  Result := TThread.ProcessorCount;
+  {$IFDEF LINUX}
+  // a text file read: sysfs files say they are 4096 bytes long
+  S := '';
+  AssignFile(F, '/sys/devices/system/cpu/online');
+  {$I-}
+  Reset(F);
+  {$I+}
+  if IOResult <> 0 then Exit;
+  try
+    ReadLn(F, S);
+  finally
+    CloseFile(F);
+  end;
+  S := Trim(S);
+  if S = '' then Exit;
+  B := 0;
+  while S <> '' do
+  begin
+    P := Pos(',', S);
+    if P = 0 then P := Length(S) + 1;
+    R := Copy(S, 1, P - 1);
+    Delete(S, 1, P);
+    Dash := Pos('-', R);
+    if Dash = 0 then
+    begin
+      if StrToIntDef(R, -1) >= 0 then Inc(B);
+    end
+    else
+    begin
+      A := StrToIntDef(Copy(R, Dash + 1, MaxInt), -1) - StrToIntDef(Copy(R, 1, Dash - 1), 0);
+      if A >= 0 then Inc(B, A + 1);
+    end;
+  end;
+  Result := Max(Result, B);
+  {$ENDIF}
+end;
+
+{ how many ctags to run at once on a tree }
+function PartCount(Background: Boolean): Integer;
+begin
+  if TagThreads > 0 then Exit(Min(TagThreads, 64));
+  Result := CpuCount;
+  if Background then Result := Result div 2;
+  Result := Max(1, Min(Result, MaxAutoThreads));
+end;
+
+procedure DropParts(var Res: TPartFiles);
+var
+  J: Integer;
+begin
+  for J := 0 to High(Res) do
+    if FileExists(Res[J].DbFile) then SysUtils.DeleteFile(Res[J].DbFile);
+  Res := nil;
+end;
+
+{ the whole tree. ctags lists the files it would tag (its own excludes and
+  options apply); the biggest first go to the share with least so far, and a
+  thread per share runs ctags on it, reads its tags and saves them in a
+  database of its own. Nothing goes into the context database until all are
+  done (WriteParts). With one thread, or when the list cannot be had, one
+  thread runs ctags -R. False: stopped, or nothing to write. }
+function TTagJob.TreeParts(out Res: TPartFiles): Boolean;
+var
+  N, I, J, Best, Cut: Integer;
+  ListOut, Line, Path, Err: string;
+  Lines, Paths: TStringList;
+  Sizes: array of Int64;
+  Order: array of Integer;
+  Loads: array of Int64;
+  Shares: array of TStringList;
+  Parts: array of TTagPart;
+  Waited: array of Boolean;    // joined once: a second WaitFor never returns
+  Stopped: Boolean;
+
+  procedure SortBySize;
+  var
+    Gap, A, B, T: Integer;
+  begin
+    // shell sort, biggest first
+    Gap := Length(Order) div 2;
+    while Gap > 0 do
+    begin
+      for A := Gap to High(Order) do
+      begin
+        T := Order[A];
+        B := A;
+        while (B >= Gap) and (Sizes[Order[B - Gap]] < Sizes[T]) do
+        begin
+          Order[B] := Order[B - Gap];
+          Dec(B, Gap);
+        end;
+        Order[B] := T;
+      end;
+      Gap := Gap div 2;
+    end;
+  end;
+
+begin
+  Result := False;
+  Res := nil;
+  FThreads := 0;
+  N := PartCount(FBackground);
+  Paths := TStringList.Create;
+  Lines := TStringList.Create;
+  ListOut := FTemp + '.files';
+  try
+    if N > 1 then
+    begin
+      // the files, and their languages ("path: Lang"; NONE: ctags passes it by)
+      try
+        if not RunTool(FDir, FCmd, FCmd + ' -R --exclude=' + ContextDirName +
+          ' --print-language . > ' + ShellQuote(ListOut), @FStop) then
+        begin
+          FStopped := True;
+          Exit;
+        end;
+        Lines.LoadFromFile(ListOut);
+      except
+        Lines.Clear;   // an old ctags: one -R
+      end;
+      if FileExists(ListOut) then SysUtils.DeleteFile(ListOut);
+      for I := 0 to Lines.Count - 1 do
+      begin
+        Line := Lines[I];
+        Cut := RPos(': ', Line);
+        if (Cut <= 1) or (Copy(Line, Cut + 2, MaxInt) = 'NONE') then Continue;
+        Paths.Add(Copy(Line, 1, Cut - 1));
+      end;
+      Lines.Clear;
+      N := Min(N, Paths.Count div MinFilesPerThread);
+    end;
+    N := Max(N, 1);
+    SetLength(Shares, N);
+    SetLength(Parts, N);
+    SetLength(Waited, N);
+    SetLength(Loads, N);
+    for J := 0 to N - 1 do
+    begin
+      Waited[J] := False;
+      Loads[J] := 0;
+      Shares[J] := nil;
+      Parts[J] := nil;
+    end;
+    try
+      if N > 1 then
+      begin
+        SetLength(Sizes, Paths.Count);
+        SetLength(Order, Paths.Count);
+        for I := 0 to Paths.Count - 1 do
+        begin
+          Path := Paths[I];
+          if not FilenameIsAbsolute(Path) then Path := IncludeTrailingPathDelimiter(FDir) + Path;
+          Sizes[I] := Max(FileSizeUtf8(Path), 1);
+          Order[I] := I;
+        end;
+        SortBySize;
+        for J := 0 to N - 1 do Shares[J] := TStringList.Create;
+        for I := 0 to High(Order) do
+        begin
+          Best := 0;
+          for J := 1 to N - 1 do
+            if Loads[J] < Loads[Best] then Best := J;
+          Shares[Best].Add(Paths[Order[I]]);
+          Inc(Loads[Best], Sizes[Order[I]]);
+        end;
+      end;
+      Paths.Clear;
+      SetLength(Res, N);
+      for J := 0 to N - 1 do
+      begin
+        Res[J].DbFile := FTemp + '.part' + IntToStr(J) + '.db';
+        Res[J].Files := 0;
+        Res[J].Count := 0;
+        Parts[J] := TTagPart.Create(True);
+        Parts[J].FDir := FDir;
+        Parts[J].FProg := FCmd;
+        Parts[J].FOut := FTemp + '.' + IntToStr(J);
+        Parts[J].FRes := Res[J];
+        Parts[J].FStop := @FStop;
+        if N = 1 then
+          Parts[J].FCmd := FCmd + TagFields + '-f ' + ShellQuote(Parts[J].FOut) + ' -R .'
+        else
+        begin
+          Shares[J].SaveToFile(FTemp + '.list' + IntToStr(J));
+          Parts[J].FCmd := FCmd + TagFields + '-f ' + ShellQuote(Parts[J].FOut) +
+            ' -L ' + ShellQuote(FTemp + '.list' + IntToStr(J));
+        end;
+        Parts[J].Start;
+      end;
+      FThreads := N;
+      // all of them, then what they found
+      Err := '';
+      Stopped := False;
+      for J := 0 to N - 1 do
+      begin
+        Parts[J].WaitFor;
+        Waited[J] := True;
+        if Parts[J].FStopped then Stopped := True;
+        if (Err = '') and (Parts[J].FError <> '') then Err := Parts[J].FError;
+        Res[J] := Parts[J].FRes;
+      end;
+      if Stopped or FStop then
+      begin
+        FStopped := True;
+        Exit;
+      end;
+      if Err <> '' then raise Exception.Create(Err);
+      Result := True;
+    finally
+      for J := 0 to N - 1 do
+      begin
+        if Parts[J] <> nil then
+        begin
+          // an error before all were waited for: stop the rest
+          if not Waited[J] then
+          begin
+            FStop := True;
+            Parts[J].WaitFor;
+          end;
+          Parts[J].Free;
+        end;
+        Shares[J].Free;
+        if FileExists(FTemp + '.list' + IntToStr(J)) then
+          SysUtils.DeleteFile(FTemp + '.list' + IntToStr(J));
+      end;
+    end;
+  finally
+    Paths.Free;
+    Lines.Free;
+    if FileExists(ListOut) then SysUtils.DeleteFile(ListOut);
+  end;
 end;
 
 function TTagJob.MetaInt(const Key: string): Int64;
@@ -430,17 +819,26 @@ begin
   St.Step;
 end;
 
-{ everything anew: Old's files that New does not have (Old may be nil), then
-  New }
-procedure TTagJob.WriteAll(Old, New: ITagIndex);
+{ everything anew: Old's files that News do not have (Old may be nil), then
+  each of News (a file is in one of them only) }
+procedure TTagJob.WriteAll(Old: ITagIndex; const News: TTagIndexes);
 var
   Gen, Cur: Int64;
   St, SF: TCtxStmt;
   Map: array of Int64;   // file ids in the database, per index; 0 not yet
   NextId: Int64;
-  Pending: Integer;
+  Pending, I: Integer;
 
-  procedure Put(Ix, Not_: ITagIndex);
+  function InNews(const FN: string): Boolean;
+  var
+    K: Integer;
+  begin
+    for K := 0 to High(News) do
+      if News[K].HasFile(FN) then Exit(True);
+    Result := False;
+  end;
+
+  procedure Put(Ix: ITagIndex; IsOld: Boolean);
   var
     I, Id: Integer;
     FN: string;
@@ -451,7 +849,7 @@ var
     begin
       Id := Ix.FileIdOf(I);
       FN := Ix.FileOfId(Id);
-      if (Not_ <> nil) and (Not_.HasFile(FN) or (FN = FOnly)) then Continue;
+      if IsOld and (InNews(FN) or (FN = FOnly)) then Continue;
       if Pending = 0 then FDb.Exec('BEGIN IMMEDIATE');
       Inc(Pending);
       if Map[Id] = 0 then
@@ -493,8 +891,9 @@ begin
   St := FDb.Prepare(InsertTag);
   SF := FDb.Prepare('INSERT INTO tag_files (gen, id, path) VALUES (?,?,?)');
   try
-    if Old <> nil then Put(Old, New);
-    if not FStop then Put(New, nil);
+    if Old <> nil then Put(Old, True);
+    for I := 0 to High(News) do
+      if not FStop then Put(News[I], False);
   finally
     St.Free;
     SF.Free;
@@ -508,6 +907,68 @@ begin
     Exit;
   end;
   if Pending = 0 then FDb.Exec('BEGIN IMMEDIATE');
+  SetMeta('tags_gen', IntToStr(Gen));
+  SetMeta('tags_stamp', NewStamp);
+  SetMeta('tags_time', IntToStr(FTimeStart));   // the whole tree is as of then
+  FDb.Exec('COMMIT');
+  Purge(Gen);
+end;
+
+{ the shares TreeParts saved, as the next generation: each copied in by
+  SQLite itself, a batch of rows per transaction so that others get in }
+procedure TTagJob.WriteParts(const Res: TPartFiles);
+const
+  Cols = 'name, pattern, whole, kind, scope, signature, line, end_line';
+var
+  Gen, Cur: Int64;
+  J, Lo, Offset: Integer;
+begin
+  Cur := MetaInt('tags_gen');
+  Purge(Cur);    // what a job that died left
+  if FStop then
+  begin
+    FStopped := True;
+    Exit;
+  end;
+  Gen := Cur + 1;
+  FCount := 0;
+  FFiles := 0;
+  Offset := 0;
+  for J := 0 to High(Res) do
+  begin
+    if FStop then Break;
+    if Res[J].Count = 0 then Continue;
+    FDb.Exec('ATTACH DATABASE ''' + StringReplace(Res[J].DbFile, '''', '''''', [rfReplaceAll]) +
+      ''' AS part');
+    try
+      FDb.Exec('BEGIN IMMEDIATE');
+      FDb.Exec(Format('INSERT INTO tag_files (gen, id, path) SELECT %d, id + %d, path FROM part.f',
+        [Gen, Offset]));
+      FDb.Exec('COMMIT');
+      Lo := 0;
+      while (Lo < Res[J].Count) and not FStop do
+      begin
+        FDb.Exec('BEGIN IMMEDIATE');
+        FDb.Exec(Format('INSERT INTO tags (gen, file, %s) SELECT %d, file + %d, %s FROM part.t' +
+          ' WHERE rowid > %d AND rowid <= %d', [Cols, Gen, Offset, Cols, Lo, Lo + BatchSize]));
+        FDb.Exec('COMMIT');
+        Inc(Lo, BatchSize);
+        Sleep(2);   // let others at the database
+      end;
+    finally
+      FDb.Exec('DETACH DATABASE part');
+    end;
+    Inc(Offset, Res[J].Files);
+    Inc(FFiles, Res[J].Files);
+    Inc(FCount, Res[J].Count);
+  end;
+  if FStop then
+  begin
+    FStopped := True;
+    Purge(Cur);
+    Exit;
+  end;
+  FDb.Exec('BEGIN IMMEDIATE');
   SetMeta('tags_gen', IntToStr(Gen));
   SetMeta('tags_stamp', NewStamp);
   SetMeta('tags_time', IntToStr(FTimeStart));   // the whole tree is as of then
@@ -614,6 +1075,7 @@ var
   I: Integer;
   St: TCtxStmt;
   New: ITagIndex;
+  Parts: TPartFiles;
 begin
   FDb := OpenContextDb(FDir, False);
   if FDb = nil then
@@ -662,10 +1124,16 @@ begin
         // so much changed (a branch switch): the whole tree again
         FKind := jkTree;
         FArgs := '-R .';
-        RunCtags;
-        if FStopped then Exit;
-        New := ParseTagsFile(FTemp, FDir);
-        WriteAll(nil, New);
+        try
+          if not TreeParts(Parts) then
+          begin
+            FStopped := FStopped or FStop;
+            Exit;
+          end;
+          WriteParts(Parts);
+        finally
+          DropParts(Parts);
+        end;
         FUpdated := FFiles;
         Exit;
       end;
@@ -713,7 +1181,8 @@ end;
 
 procedure TTagJob.Work;
 var
-  New, Old: ITagIndex;
+  Old, New: ITagIndex;
+  Parts: TPartFiles;
   FN: string;
   Gen: Int64;
 begin
@@ -728,9 +1197,23 @@ begin
     Exit;
   end;
   FBegan := True;
-  RunCtags;
-  if FStopped then Exit;
-  New := ParseTagsFile(FTemp, FDir);
+  Parts := nil;
+  try
+  if FKind = jkTree then
+  begin
+    // the whole tree: on several threads at once
+    if not TreeParts(Parts) then
+    begin
+      FStopped := FStopped or FStop;
+      Exit;
+    end;
+  end
+  else
+  begin
+    RunCtags;
+    if FStopped then Exit;
+    New := ParseTagsFile(FTemp, FDir);
+  end;
   FDb := OpenContextDb(FDir, True);
   if FDb = nil then
     raise Exception.CreateFmt('Cannot write %s.', [ContextDbOf(FDir)]);
@@ -738,7 +1221,7 @@ begin
     FDb.BusyTimeout(20000);
     Gen := MetaInt('tags_gen');
     if FKind = jkTree then
-      WriteAll(nil, New)
+      WriteParts(Parts)
     else if Gen > 0 then
       WriteScan(New, Gen)
     else
@@ -747,10 +1230,13 @@ begin
       Old := nil;
       FN := IncludeTrailingPathDelimiter(FDir) + 'tags';
       if FileExists(FN) then Old := LoadTagIndex(FN);
-      WriteAll(Old, New);
+      WriteAll(Old, [New]);
     end;
   finally
     FreeAndNil(FDb);
+  end;
+  finally
+    DropParts(Parts);
   end;
 end;
 
@@ -801,10 +1287,11 @@ begin
   Result := Format('Tagged %s symbols', [Thousands(J.FCount)]);
   if J.FFiles > 0 then Result := Result + Format(' across %s files', [Thousands(J.FFiles)]);
   Result := Result + ' in ' + T;
+  if J.FThreads > 1 then Result := Result + Format(' on %d threads', [J.FThreads]);
   if J.FCount > 0 then
     Result := Result + Format(' - %s tags/s', [Thousands(Round(J.FCount / Secs))]);
-  if J.FTook < 1000 then Result := Result + '. Blink and you missed it.'
-  else if J.FCount / Secs > 50000 then Result := Result + '. Fast!'
+  if J.FTook < 1000 then Result := Result + '. (Blink and you missed it)'
+  else if J.FCount / Secs > 50000 then Result := Result
   else Result := Result + '.';
   Result := Result + '  (' + Where + ')';
 end;
@@ -1143,6 +1630,175 @@ var
 begin
   D := DirOrFail(Dir);
   Result := RunLocked(jkScan, D, Args, Only, 'Updating the tags of ' + D);
+end;
+
+function DbRelPath(const Dir, FN: string): string;
+var
+  D: string;
+begin
+  D := IncludeTrailingPathDelimiter(Dir);
+  if AnsiStartsStr(D, FN) then Result := Copy(FN, Length(D) + 1, MaxInt) else Result := FN;
+end;
+
+function DbFileTagNames(const Db, FileName: string): TStringArray;
+var
+  C: TCtxDb;
+  St: TCtxStmt;
+  Gen: Int64;
+  N: Integer;
+begin
+  Result := nil;
+  if not FileExists(Db) or not ContextAvailable then Exit;
+  try
+    C := TCtxDb.OpenRead(Db);
+  except
+    Exit;
+  end;
+  try
+    try
+      St := C.Prepare('SELECT value FROM meta WHERE key = ''tags_gen''');
+      try
+        if not St.Step then Exit;
+        Gen := StrToInt64Def(St.Str(0), 0);
+      finally
+        St.Free;
+      end;
+      // the file's id first, then its rows by the (gen, file) index
+      St := C.Prepare('SELECT name FROM tags WHERE gen = ?1 AND file =' +
+        ' (SELECT id FROM tag_files WHERE gen = ?2 AND path = ?3)');
+      try
+        St.Bind(1, Gen);
+        St.Bind(2, Gen);
+        St.Bind(3, DbRelPath(TagSourceDir(Db), FileName));
+        N := 0;
+        while St.Step do
+        begin
+          if N >= Length(Result) then SetLength(Result, N * 2 + 16);
+          Result[N] := St.Str(0);
+          Inc(N);
+        end;
+        SetLength(Result, N);
+      finally
+        St.Free;
+      end;
+    except
+      Result := nil;   // no tags tables yet
+    end;
+  finally
+    C.Free;
+  end;
+end;
+
+function SaveFileTags(const Db, FileName: string; const Tags: TTagEntries;
+  out Err: string): Boolean;
+var
+  Dir, Rel: string;
+  C: TCtxDb;
+  St: TCtxStmt;
+  Gen, Id: Int64;
+  I: Integer;
+begin
+  Result := False;
+  Err := '';
+  Dir := TagSourceDir(Db);
+  if (Job <> nil) and SameFileName(IncludeTrailingPathDelimiter(Job.FDir),
+    IncludeTrailingPathDelimiter(Dir)) then
+  begin
+    Err := 'tags are being made for ' + Dir;
+    Exit;
+  end;
+  C := OpenContextDb(Dir, False);
+  if C = nil then
+  begin
+    Err := 'cannot open ' + Db;
+    Exit;
+  end;
+  try
+    try
+      C.BusyTimeout(5000);
+      C.Exec('BEGIN IMMEDIATE');
+      try
+        St := C.Prepare('SELECT value FROM meta WHERE key = ''tags_gen''');
+        try
+          if St.Step then Gen := StrToInt64Def(St.Str(0), 0) else Gen := 0;
+        finally
+          St.Free;
+        end;
+        if Gen <= 0 then
+        begin
+          Err := 'no tags in ' + Db;
+          C.Exec('ROLLBACK');
+          Exit;
+        end;
+        Rel := DbRelPath(Dir, FileName);
+        Id := 0;
+        St := C.Prepare('SELECT id FROM tag_files WHERE gen = ? AND path = ?');
+        try
+          St.Bind(1, Gen);
+          St.Bind(2, Rel);
+          if St.Step then Id := St.Int(0);
+        finally
+          St.Free;
+        end;
+        if Id = 0 then
+        begin
+          // a file new to the tags
+          St := C.Prepare('SELECT COALESCE(MAX(id), 0) + 1 FROM tag_files WHERE gen = ?');
+          try
+            St.Bind(1, Gen);
+            St.Step;
+            Id := St.Int(0);
+          finally
+            St.Free;
+          end;
+          St := C.Prepare('INSERT INTO tag_files (gen, id, path) VALUES (?,?,?)');
+          try
+            St.Bind(1, Gen);
+            St.Bind(2, Id);
+            St.Bind(3, Rel);
+            St.Step;
+          finally
+            St.Free;
+          end;
+        end;
+        St := C.Prepare('DELETE FROM tags WHERE gen = ? AND file = ?');
+        try
+          St.Bind(1, Gen);
+          St.Bind(2, Id);
+          St.Step;
+        finally
+          St.Free;
+        end;
+        St := C.Prepare(InsertTag);
+        try
+          for I := 0 to High(Tags) do BindTag(St, Gen, Id, Tags[I]);
+        finally
+          St.Free;
+        end;
+        // readers see the change: their key of this source moves on
+        St := C.Prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (''tags_stamp'', ?)');
+        try
+          St.Bind(1, NewStamp);
+          St.Step;
+        finally
+          St.Free;
+        end;
+        C.Exec('COMMIT');
+        Result := True;
+      except
+        C.Exec('ROLLBACK');
+        raise;
+      end;
+    except
+      on E: Exception do
+      begin
+        Err := E.Message;
+        Result := False;
+      end;
+    end;
+  finally
+    C.Free;
+  end;
 end;
 
 function TagsRunning: string;

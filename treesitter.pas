@@ -51,8 +51,10 @@ type
   TTSDef = record
     Name, Kind: string;
     Scope: string;                  // @scope: what it belongs to (a Go receiver's type)
+    Signature: string;              // @signature: its parameters, as written
     StartByte, EndByte: LongWord;
     StartRow, EndRow: LongWord;     // 0-based
+    NameRow: LongWord;              // the row of @name (StartRow without one)
     Pattern: Integer;               // the query pattern that found it
   end;
   TTSDefArray = array of TTSDef;
@@ -62,6 +64,7 @@ type
     Query: Pointer;
     NameCapture: Integer;           // index of @name, -1 none
     ScopeCapture: Integer;          // index of @scope, -1 none
+    SigCapture: Integer;            // index of @signature, -1 none
     DefKinds: array of string;      // per capture: the kind of @definition.<kind>, '' other
   end;
   PTSQuery = ^TTSQuery;
@@ -387,6 +390,7 @@ begin
   Result^.Query := Q;
   Result^.NameCapture := -1;
   Result^.ScopeCapture := -1;
+  Result^.SigCapture := -1;
   N := ts_query_capture_count(Q);
   SetLength(Result^.DefKinds, N);
   for I := 0 to Integer(N) - 1 do
@@ -396,6 +400,7 @@ begin
     SetString(Name, P, Len);
     if Name = 'name' then Result^.NameCapture := I
     else if Name = 'scope' then Result^.ScopeCapture := I
+    else if Name = 'signature' then Result^.SigCapture := I
     else if Copy(Name, 1, 11) = 'definition.' then
       Result^.DefKinds[I] := Copy(Name, 12, MaxInt)
     else
@@ -447,6 +452,12 @@ begin
             E := ts_node_end_byte(C^.node);
             D.Scope := Copy(Text, S + 1, E - S);
           end
+          else if Integer(C^.index) = Q^.SigCapture then
+          begin
+            S := ts_node_start_byte(C^.node);
+            E := ts_node_end_byte(C^.node);
+            D.Signature := Copy(Text, S + 1, E - S);
+          end
           else if (C^.index < LongWord(Length(Q^.DefKinds))) and
             (Q^.DefKinds[C^.index] <> '') and not HaveDef then
           begin
@@ -460,10 +471,12 @@ begin
           Inc(C);
         end;
         if not HaveDef then Continue;
+        D.NameRow := D.StartRow;
         if HaveName then
         begin
           S := ts_node_start_byte(NameNode);
           E := ts_node_end_byte(NameNode);
+          D.NameRow := ts_node_start_point(NameNode).row;
         end
         else
         begin

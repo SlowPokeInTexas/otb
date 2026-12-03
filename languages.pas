@@ -62,6 +62,14 @@ type
       its entry function, and the outline query (captures @name and
       @definition.<kind>) }
     TSGrammar, TSEntry, TSQuery: string;
+    { tree-sitter for tags: the first rule whose globs match the file's name
+      (none: any file) gives the grammar and the tags query (ctags' kind
+      names; captures @name, @definition.<kind>, @scope, @signature).
+      Without one, the language's tags come from ctags. }
+    TSTags: array of record
+      Files: TStringArray;
+      Grammar, Entry, Query: string;
+    end;
     TSNestedComments: Boolean;   // brace comments nest (Free Pascal)
     TSBlankDirectives: Boolean;  // read {$...} as blanks (every $IFDEF branch)
     { language servers, in order of preference }
