@@ -2692,6 +2692,8 @@ end;
 procedure CmdToggleLineNumbers;
 begin
   EditorOptions.LineNumbers := not EditorOptions.LineNumbers;
+  // line numbers show in the gutter: turning them on opens it
+  if EditorOptions.LineNumbers then EditorOptions.Gutter := True;
   MainForm.ApplyOptionsAll;
   if EditorOptions.LineNumbers then Msg('Line numbers on.') else Msg('Line numbers off.');
 end;
@@ -3232,7 +3234,7 @@ initialization
   RegisterCommand('pop_position', @CmdPopPosition, 'Return to the last pushed position.');
   RegisterCommand('clear_bookmark', @CmdClearBookmark, 'Clear a bookmark.');
   RegisterCommand('layout', @CmdLayout, 'Tab width, margin, indent and display settings.');
-  RegisterCommand('toggle_line_numbers', @CmdToggleLineNumbers, 'Show or hide line numbers.');
+  RegisterCommand('toggle_line_numbers', @CmdToggleLineNumbers, 'Show or hide line numbers (in the gutter: showing them opens it).');
   RegisterCommand('toggle_gutter', @CmdToggleGutter, 'Show or hide the gutter (marks, change bars, fold column).');
   RegisterCommand('sort_text', @CmdSortText, 'Sort the block''s lines (or the buffer).');
   RegisterCommand('convert_tabs', @CmdConvertTabs, 'Tabs to spaces or spaces to tabs.');

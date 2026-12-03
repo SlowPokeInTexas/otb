@@ -434,7 +434,6 @@ var
   P: TPoint;
 begin
   // the gutter's item: on it while it is on, near the left edge while off
-  // (line numbers count as the edge)
   ContextGutter := cgNone;
   if MousePos.X >= 0 then
     if EditorOptions.Gutter then
@@ -760,9 +759,10 @@ var
   O: TEditorOptions;
 begin
   O := EditorOptions;
-  Nums := O.LineNumbers;
   Full := O.Gutter;
-  Parts := Nums or Full;
+  // line numbers are part of the gutter: with it off, there are none
+  Nums := O.LineNumbers and Full;
+  Parts := Full;
   Fold := (O.FoldGutter or Full) and (FEditor.Highlighter <> nil);
   Script := O.GutterScript and (Full or ((FBuffer <> nil) and (FBuffer.Marks.ShownCount > 0)));
   FEditor.Gutter.Visible := Nums or Fold or Full or Script;
