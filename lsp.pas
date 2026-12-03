@@ -1206,6 +1206,14 @@ var
 
 begin
   FMenu.Items.Clear;
+  // right-clicked on the gutter, or near the left edge with it off
+  // (editorframe.pas); the item runs View > Gutter's command
+  case ContextGutter of
+    cgHide: Add('Hide &Gutter', 'toggle_gutter', True);
+    cgShow: Add('Show &Gutter', 'toggle_gutter', True);
+  end;
+  if ContextGutter <> cgNone then Add('-', '', True);
+  ContextGutter := cgNone;
   if (MainForm.ActiveFrame <> nil) and (HasSelection or (MarkMode <> mmNone)) then
     AddFolding;
   B := ActiveBuffer;

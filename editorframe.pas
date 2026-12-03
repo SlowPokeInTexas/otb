@@ -141,9 +141,14 @@ var
 procedure DefaultGutterColors(Bg, Fg: TColor; out GBg, GFg: TColor);
 
 var
-  { shown for a right-click on the gutter while it is on (main.pas: Hide
-    Gutter) }
-  GutterContextMenu: TPopupMenu = nil;
+  { what the context menu offers for the gutter, from where the right-click
+    was (lsp.pas adds it): on the gutter while it is on, Hide Gutter; near
+    the left edge while it is off, Show Gutter }
+  ContextGutter: (cgNone, cgHide, cgShow) = cgNone;
+
+const
+  { how near the left edge a right-click offers Show Gutter (pixels) }
+  ShowGutterReach = 20;
   { Ctrl+hover: may the name at (byte column, line) be a link? }
   EditorLinkAllowed: function(Frame: TEditorFrame; Col, Line: Integer): Boolean = nil;
   { Ctrl+click on a link (the caret is on it) }
@@ -428,15 +433,16 @@ procedure TEditorFrame.EditorContextPopup(Sender: TObject; MousePos: TPoint;
 var
   P: TPoint;
 begin
-  // on the gutter, while it is on: the gutter's own menu
-  if (MousePos.X >= 0) and (MousePos.X < FEditor.Gutter.Width) and
-    EditorOptions.Gutter and (GutterContextMenu <> nil) then
-  begin
-    Handled := True;
-    GutterContextMenu.PopUp(FEditor.ClientToScreen(MousePos).X,
-      FEditor.ClientToScreen(MousePos).Y);
-    Exit;
-  end;
+  // the gutter's item: on it while it is on, near the left edge while off
+  // (line numbers count as the edge)
+  ContextGutter := cgNone;
+  if MousePos.X >= 0 then
+    if EditorOptions.Gutter then
+    begin
+      if MousePos.X < FEditor.Gutter.Width then ContextGutter := cgHide;
+    end
+    else if MousePos.X < Max(ShowGutterReach, FEditor.Gutter.Width) then
+      ContextGutter := cgShow;
   // a right-click away from the block puts the caret on what was clicked,
   // so the menu's commands are about that name
   if (MousePos.X >= 0) and (MousePos.X >= FEditor.Gutter.Width) then

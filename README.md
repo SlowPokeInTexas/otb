@@ -941,8 +941,10 @@ moves there), **Gutter** (`toggle_gutter`) and **Line Numbers**
 The **gutter** (off by default) adds a script marks column, a marks column,
 change bars for edited lines, a separator and the fold column to the left
 edge of every window. Line numbers are a separate toggle and can be shown
-with or without it. Right-click the gutter while it is on for a menu
-with **Hide Gutter** (the same `toggle_gutter` command).
+with or without it. The editor's context menu has **Hide Gutter** when
+you right-click on the gutter, and **Show Gutter** when the gutter is off
+and you right-click within 20 pixels of the window's left edge (or on the
+line numbers); elsewhere it has neither. Both run `toggle_gutter`.
 
 ### Scripting the gutter
 
