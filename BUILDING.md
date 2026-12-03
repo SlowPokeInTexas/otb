@@ -282,12 +282,20 @@ shells, Lua's `io.popen`) the environment from before, so they do not load
 the image's libraries. The bundled libraries' licenses are in
 `usr/share/otb/bundled-licenses/` inside the image.
 
-To publish one as a GitHub release (after pushing the tag):
+`./appimage.sh` (in the top folder) runs the same build, and with
+`--release` also publishes it: it uploads the AppImage and its `.sha256` to
+the GitHub release `v<version>`, making the release if there is none. It
+needs `gh`, the tag `v<version>` on the checked-out commit and pushed to
+GitHub, and no uncommitted changes, so the release matches its tag.
+`--release-only` uploads what is already in `dist/`.
+
+A release, then:
 
 ```sh
-V=$(tools/bump-version.sh show)
-gh release create "v$V" "dist/otb-$V-x86_64.AppImage" \
-  "dist/otb-$V-x86_64.AppImage.sha256" --title "otb $V" --notes "..."
+tools/bump-version.sh                  # e.g. 0.0.1.7
+git commit -am "..." && git tag -a v0.0.1.7 -m "otb 0.0.1.7"
+git push origin main v0.0.1.7
+./appimage.sh --release
 ```
 
 ## 6. Optional programs the editor uses

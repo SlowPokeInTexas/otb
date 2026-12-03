@@ -938,8 +938,8 @@ otb was started in as a tree (directories first; hidden `.names` left out).
 Double-click a file, or select it and press Enter, to open it in the active
 window; Esc goes back to the editor. `«` collapses the pane to a thin strip
 and `»` opens it again; `⟳` reads the directories again (expanding a
-directory always re-reads it). Drag its edge to resize. Whether it is open
-and its width are kept in `ConfigDir/projectpane`.
+directory always re-reads it). Drag its edge to resize. It starts collapsed;
+whether it is open and its width are kept in `ConfigDir/projectpane`.
 
 View menu: **Project Pane** (`view_project`, open / collapse), **Project
 Pane Focus** (`project_pane_focus`, opens it, selects the current file and
@@ -1313,8 +1313,8 @@ all are done the shares are copied into `.otb/context.db` as one new
 generation, and the old tags are dropped; until then lookups use the old
 ones, and stopping leaves them as they were. The status bar says how many
 threads it took. Option `tag_threads` (File > Settings > Tags) sets how many:
-`0` (the default) one per CPU core, half that for tags made in the
-background, at most 16; `1` a single `ctags -R`. A tree under 200 files gets
+by default the number of CPU cores; `0` one per CPU core, half that for
+tags made in the background, at most 16; `1` a single `ctags -R`. A tree under 200 files gets
 one ctags. On a 32-core machine a tree of 39,000 files (1.3 million tags)
 went from about 13 s to 3 s.
 
@@ -1641,7 +1641,7 @@ first), `replace_in_files(pat, repl[, mask[, dir[, recursive]]])` → count
 
 Options: `font_name`, `font_size`, `tab_width`, `right_margin`,
 `line_numbers`, `auto_indent`, `tabs_to_spaces`, `persistent_blocks`,
-`fold_gutter`, `gutter`, `project_pane`, `outline`, `treesitter` (tree-sitter for the outline), `outline_ctags` (the ctags program; `""` never uses it), `auto_tags` (generate tags in the background for new directories and keep tags up to date as files change, default off), `tag_threads` (how many ctags tag a whole tree at once; 0, the default: one per core, at most 16), `outline_tags` (add symbols from tags to the outline, default on), `message_pane`, `context` (editing context on or off), `dialogs` (prompts
+`fold_gutter`, `gutter`, `project_pane`, `outline`, `treesitter` (tree-sitter for the outline), `outline_ctags` (the ctags program; `""` never uses it), `auto_tags` (generate tags in the background for new directories and keep tags up to date as files change, default off), `tag_threads` (how many ctags tag a whole tree at once; default: the number of CPU cores; 0: one per core, half in the background, at most 16), `outline_tags` (add symbols from tags to the outline, default on), `message_pane`, `context` (editing context on or off), `dialogs` (prompts
 as dialogs, default on; see Dialogs), `auto_reload` (files changed outside the editor, default on), `single_instance` (take files from other starts of otb, default on), `large_file_mb`, `large_window_mb`, the colours `bg`, `fg`, `sel_bg`,
 `sel_fg`, `find_bg`, `find_fg`, `title_bg`, `title_fg`, `active_title_bg`, `active_title_fg`,
 `gutter_bg`, `gutter_fg` (`"#RRGGBB"` or LCL colour names), `color_template`,

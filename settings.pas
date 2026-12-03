@@ -217,8 +217,9 @@ begin
     'Opening otb in a directory without tags generates them in the background, and keeps tags ' +
     'up to date as files are saved or change on disk.', 'ctags automatic update background symbols', ssSelf);
   Add('Tags', 'tag_threads', 'Tag generation threads',
-    'How many ctags tag a whole tree at once, each on a share of its files (0: one per CPU ' +
-    'core, half that in the background, at most 16; 1: a single ctags).',
+    'How many ctags tag a whole tree at once, each on a share of its files (default: the ' +
+    'number of CPU cores; 0: one per core, half that in the background, at most 16; 1: a ' +
+    'single ctags).',
     'ctags parallel threads cores speed', ssStore, '', 0, 64);
   AddDialog('Tags', 'tag_regenerate', 'Generate tags now', 'Generate or re-generate the tags of a directory.',
     'ctags symbols');

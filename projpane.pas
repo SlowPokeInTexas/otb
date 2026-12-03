@@ -509,6 +509,8 @@ begin
     if FOpenWidth < 60 then FOpenWidth := DefaultWidth;
     S := Copy(S, 1, P - 1);
   end;
+  // no saved state yet (a first start): collapsed
+  if S = '' then S := 'collapsed';
   if not FCollapsed then Width := FOpenWidth;
   FCollapsed := not (S = 'collapsed');   // force SetCollapsed to act
   SetCollapsed(S = 'collapsed');

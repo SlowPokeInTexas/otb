@@ -42,8 +42,8 @@ uses
 var
   CtagsCmd: string = 'ctags';
   { how many ctags run at once on a whole tree, each on a share of its files
-    (option tag_threads); 0: as many as the CPU has (half for jobs in the
-    background), at most 16 }
+    (option tag_threads); by default the CPU's cores (set at start); 0: as
+    many as the CPU has, half for jobs in the background, at most 16 }
   TagThreads: Integer = 0;
 
 { writes Dir's tags anew for the whole tree below it (ctags -R), with editing
@@ -1896,6 +1896,7 @@ begin
 end;
 
 initialization
+  TagThreads := EnsureRange(CpuCount, 1, 64);
   Queue := TList.Create;
   Roots := TStringList.Create;
   OnFileSaved := @FileSaved;

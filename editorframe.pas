@@ -856,7 +856,7 @@ initialization
     // Classic Brief colours: light grey on blue
     FontName := 'Monospace';
     FontSize := 11;
-    TabWidth := 8;
+    TabWidth := 4;
     LineNumbers := False;
     AutoIndent := True;
     TabsToSpaces := False;
@@ -870,7 +870,7 @@ initialization
     ActiveTitleFg := clBlack;
     FindBg := TColor($00A5FF);    // orange
     FindFg := clBlack;
-    RightMargin := 78;
+    RightMargin := 180;
     PersistentBlocks := True;
     FoldGutter := True;
     Gutter := False;
