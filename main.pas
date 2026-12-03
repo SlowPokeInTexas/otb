@@ -79,6 +79,9 @@ type
     FEditLocks: Integer;        // BeginEditLock calls not yet ended
     FStopRequested: Boolean;    // Esc, or closing the window, while locked
     FHintPanel: Integer;        // the status bar panel under the mouse
+    FMsgWidth: Integer;         // the message panel's chosen width (96 dpi pixels)
+    FMsgDrag: Boolean;          // dragging the message panel's edge
+    FMsgDragX, FMsgDragW: Integer;   // where the drag began, and the width then
     FMenuBar: TOtbMenuBar;
     FBindOrder: TStringList;   // keys in the order they were bound
     FMenuKeysDirty: Boolean;
@@ -108,6 +111,16 @@ type
     procedure ChildCloseRequest(Sender: TObject);
     procedure ChildStateChange(Sender: TObject);
     procedure StatusBarMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+    procedure StatusBarMouseDown(Sender: TObject; Button: TMouseButton;
+      Shift: TShiftState; X, Y: Integer);
+    procedure StatusBarMouseUp(Sender: TObject; Button: TMouseButton;
+      Shift: TShiftState; X, Y: Integer);
+    procedure StatusBarDblClick(Sender: TObject);
+    procedure StatusBarResize(Sender: TObject);
+    function OnMsgEdge(X: Integer): Boolean;
+    function MaxMsgWidth: Integer;
+    procedure SetMsgWidth(W: Integer; Save: Boolean);
+    procedure FitMsgPanel;
     procedure StatusBarShowHint(var HintStr: string; var CanShow: Boolean;
       var HintInfo: THintInfo);
     function StatusPanelRect(Index: Integer): TRect;
@@ -376,6 +389,23 @@ begin
   FHintPanel := -1;
   StatusBar.ShowHint := True;
   StatusBar.OnMouseMove := @StatusBarMouseMove;
+  // the message panel (the leftmost): a new message widens it to fit (as far
+  // as the window allows); dragging its right edge sets its width, kept in
+  // ConfigDir/statusbar, which it never gets narrower than; a double-click
+  // on the edge fits it to the message again
+  StatusBar.OnMouseDown := @StatusBarMouseDown;
+  StatusBar.OnMouseUp := @StatusBarMouseUp;
+  StatusBar.OnDblClick := @StatusBarDblClick;
+  StatusBar.OnResize := @StatusBarResize;
+  FMsgWidth := 0;
+  try
+    if FileExists(ConfigDir + 'statusbar') then
+      FMsgWidth := StrToIntDef(Trim(ReadFileText(ConfigDir + 'statusbar')), 0);
+  except
+    FMsgWidth := 0;
+  end;
+  if FMsgWidth <= 0 then FMsgWidth := ScaleFormTo96(StatusBar.Panels[0].Width);
+  FitMsgPanel;
   Application.AddOnShowHintHandler(@StatusBarShowHint);
   FMenuBar := TOtbMenuBar.Create(Self);
   FMenuBar.OnCommand := @MenuCommand;
@@ -700,6 +730,7 @@ begin
     MsgLabel.Font.Color := clBtnText;
   MsgLabel.Caption := S;
   StatusBar.Panels[0].Text := S;
+  FitMsgPanel;
   if (MessagePane <> nil) and (Trim(S) <> '') then
     if IsError then MessagePane.Add(mtMessages, '! ' + S)
     else MessagePane.Add(mtMessages, S);
@@ -739,10 +770,107 @@ begin
   if P.Text <> S then P.Text := S;
 end;
 
+{ the right edge of the message panel is under X (a few pixels either side) }
+function TMainForm.OnMsgEdge(X: Integer): Boolean;
+begin
+  Result := Abs(X - StatusBar.Panels[0].Width) <= Scale96ToForm(4);
+end;
+
+{ the widest the message panel can be: the panels after it keep their
+  widths, and the last (activity) one keeps a little room }
+function TMainForm.MaxMsgWidth: Integer;
+var
+  I: Integer;
+begin
+  Result := StatusBar.ClientWidth - Scale96ToForm(40);
+  for I := 1 to StatusBar.Panels.Count - 2 do
+    Dec(Result, StatusBar.Panels[I].Width);
+end;
+
+{ W in form pixels; Save keeps it as the chosen width (and in the config) }
+procedure TMainForm.SetMsgWidth(W: Integer; Save: Boolean);
+begin
+  W := Max(Scale96ToForm(80), W);
+  if Save then
+  begin
+    FMsgWidth := ScaleFormTo96(W);
+    try
+      ForceDirectories(ConfigDir);
+      WriteFileText(ConfigDir + 'statusbar', IntToStr(FMsgWidth));
+    except
+    end;
+  end;
+  // a narrow window: the panels at the right stay in view
+  W := Max(Scale96ToForm(80), Min(W, MaxMsgWidth));
+  if StatusBar.Panels[0].Width <> W then StatusBar.Panels[0].Width := W;
+end;
+
+{ a new message is seen whole: the panel widens to fit it (as far as the
+  window allows), and is never narrower than the width chosen by dragging;
+  a shorter message puts it back to that width }
+procedure TMainForm.FitMsgPanel;
+var
+  S: string;
+  P: Integer;
+begin
+  if FMsgDrag then Exit;
+  S := StatusBar.Panels[0].Text;
+  P := Pos(#10, S);
+  if P > 0 then S := Copy(S, 1, P - 1);   // the panel shows the first line
+  SetMsgWidth(Max(Scale96ToForm(FMsgWidth),
+    StatusBar.Canvas.TextWidth(S) + Scale96ToForm(16)), False);
+end;
+
+procedure TMainForm.StatusBarResize(Sender: TObject);
+begin
+  // the window changed: fit the message again (or back to the chosen width)
+  if not FMsgDrag then FitMsgPanel;
+end;
+
+procedure TMainForm.StatusBarMouseDown(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if (Button = mbLeft) and OnMsgEdge(X) then
+  begin
+    FMsgDrag := True;
+    FMsgDragX := X;
+    FMsgDragW := StatusBar.Panels[0].Width;
+    SetCaptureControl(StatusBar);   // the release reaches us outside the bar too
+    Application.CancelHint;
+  end;
+end;
+
+procedure TMainForm.StatusBarMouseUp(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if not FMsgDrag then Exit;
+  FMsgDrag := False;
+  SetCaptureControl(nil);
+  SetMsgWidth(FMsgDragW + X - FMsgDragX, True);
+end;
+
+procedure TMainForm.StatusBarDblClick(Sender: TObject);
+var
+  P: TPoint;
+begin
+  P := StatusBar.ScreenToClient(Mouse.CursorPos);
+  if not OnMsgEdge(P.X) then Exit;
+  FMsgDrag := False;
+  // as wide as the message (at least as wide as it is now)
+  SetMsgWidth(Max(StatusBar.Panels[0].Width,
+    StatusBar.Canvas.TextWidth(StatusBar.Panels[0].Text) + Scale96ToForm(16)), True);
+end;
+
 procedure TMainForm.StatusBarMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
 var
   P: Integer;
 begin
+  if FMsgDrag then
+  begin
+    SetMsgWidth(FMsgDragW + X - FMsgDragX, False);
+    Exit;
+  end;
+  if OnMsgEdge(X) then StatusBar.Cursor := crSizeWE else StatusBar.Cursor := crDefault;
   // LCL keeps one hint per control: moving to another panel starts afresh
   P := StatusBar.GetPanelIndexAt(X, Y);
   if P = FHintPanel then Exit;
