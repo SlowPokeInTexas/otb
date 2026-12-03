@@ -952,9 +952,12 @@ change bars for edited lines, a separator and the fold column to the left
 edge of every window, and the line numbers when they are on: with the
 gutter off there are none (`line_numbers` is kept for when it opens again,
 and **Line Numbers** turning them on opens the gutter). The editor's
-context menu has **Hide Gutter** when
-you right-click on the gutter, and **Show Gutter** when the gutter is off
-and you right-click within 20 pixels of the window's left edge; elsewhere it has neither. Both run `toggle_gutter`.
+context menu has **Hide Gutter** when you right-click on the gutter, and
+**Show Gutter** when the gutter is off and you right-click within 20 pixels
+of the window's left edge; elsewhere it has neither. Both run
+`toggle_gutter`. A right-click on the fold column opens this same menu
+(SynEdit's own fold menu is not used; the Folding commands are in the main
+menu and, with a block marked, in the context menu).
 
 ### Scripting the gutter
 
