@@ -399,6 +399,7 @@ begin
   OnLanguagesChanged := @LanguagesChanged;
   // editing context: .otb/context.db here and next to each file
   SessionDir := GetCurrentDir;
+  CleanContextTemp(SessionDir);   // working files a crashed otb left
   // the project pane, left of every editing window
   ProjectPane := TProjectPane.CreatePane(Self, Self);
   ProjectPane.SetRoot(SessionDir);

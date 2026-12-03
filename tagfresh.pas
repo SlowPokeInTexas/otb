@@ -36,7 +36,7 @@ implementation
 
 uses
   Classes, SysUtils, Process, LazFileUtils, FileUtil, taggen,
-  edcore, main, buffers, tstags, msgpane, Forms;
+  edcore, main, buffers, tstags, msgpane, context, Forms;
 
 type
   TFresh = record
@@ -307,8 +307,9 @@ begin
   Result := nil;
   try
     if WorkDir = '' then
-      WorkDir := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-        'otb-fresh-' + IntToStr(GetProcessID);
+      // in the project's .otb/tmp: ctags (a snap's, say) may have a /tmp of its own
+      WorkDir := IncludeTrailingPathDelimiter(ProjectTempDir) +
+        'fresh-' + IntToStr(GetProcessID);
     Dir := IncludeTrailingPathDelimiter(WorkDir) + IntToStr(NextSlot mod (MaxFresh * 2));
     Inc(NextSlot);
     DeleteDirectory(Dir, False);

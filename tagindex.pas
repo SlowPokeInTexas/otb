@@ -1402,6 +1402,9 @@ finalization
   EndLoaders;
   Cache := nil;
   Stamps := nil;
-  DoneCriticalSection(CacheLock);
+  // a thread still in it (an outline worker that outlived the wait at exit):
+  // leave the lock to the process' end rather than fail destroying it
+  if TryEnterCriticalSection(CacheLock) <> 0 then
+    DoneCriticalSection(CacheLock);
 
 end.

@@ -21,7 +21,14 @@ unit context;
     key tags_gen names the complete one, so new tags can be written in small
     steps while the old ones are in use.
 
-  A directory that cannot be written to just gets no context. }
+  A directory that cannot be written to just gets no context.
+
+  The ".otb" folder is hidden: by its name on Linux, and by the hidden
+  attribute too where Windows programs look at it (Windows; under WSL, a
+  folder on a Windows drive such as /mnt/c), set when otb makes it. Its
+  "tmp" folder holds the working files otb hands to ctags (ContextTempDir),
+  so they stay with the project rather than in a temp folder another
+  program (a snap ctags, with a /tmp of its own) may not see. }
 
 {$mode objfpc}{$H+}
 
@@ -87,6 +94,18 @@ type
 function ContextAvailable: Boolean;
 { the context database of a directory }
 function ContextDbOf(const Dir: string): string;
+{ Dir's context folder (<Dir>/.otb); when ACreate, made (and marked hidden)
+  if it is not there. '' when it is not there and cannot be made }
+function ContextFolder(const Dir: string; ACreate: Boolean): string;
+{ the folder for otb's working files about Dir (<Dir>/.otb/tmp), made when
+  needed; the system's temp folder when .otb cannot be made }
+function ContextTempDir(const Dir: string): string;
+{ the same for the project (SessionDir); the system's temp folder when
+  context is off or there is no project }
+function ProjectTempDir: string;
+{ deletes working files in <Dir>/.otb/tmp that otb processes no longer
+  running left (a crash); names carry the process id: "tags-<pid>-..." }
+procedure CleanContextTemp(const Dir: string);
 { opens a directory's context database; nil when it does not exist and
   ACreate is False, or it cannot be made }
 function OpenContextDb(const Dir: string; ACreate: Boolean): TCtxDb;
@@ -126,7 +145,7 @@ procedure NoteMainWindowBounds;
 implementation
 
 uses
-  main, commands, cmdbrief, cmdextra, edcore;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} Process, FileUtil, main, commands, cmdbrief, cmdextra, edcore;
 
 var
   FS: TFormatSettings;
@@ -328,6 +347,134 @@ begin
   Result := IncludeTrailingPathDelimiter(Dir) + ContextDirName + PathDelim + ContextDbName;
 end;
 
+{$IFDEF LINUX}
+{ Folder is on a Windows drive mounted into WSL (drvfs: /mnt/c...) }
+function OnWindowsDrive(const Folder: string): Boolean;
+var
+  F: TextFile;
+  Line, Dev, MountPt, FsType, Opts, Best: string;
+  W: TStringArray;
+begin
+  Result := False;
+  Best := '';
+  AssignFile(F, '/proc/mounts');
+  {$I-}
+  Reset(F);
+  {$I+}
+  if IOResult <> 0 then Exit;
+  try
+    while not EOF(F) do
+    begin
+      ReadLn(F, Line);
+      W := Line.Split([' ']);
+      if Length(W) < 4 then Continue;
+      Dev := W[0];
+      MountPt := StringReplace(W[1], '\040', ' ', [rfReplaceAll]);
+      FsType := W[2];
+      Opts := W[3];
+      // the longest mount point the folder is under decides
+      if (MountPt <> '/') and (Pos(IncludeTrailingPathDelimiter(MountPt),
+        IncludeTrailingPathDelimiter(Folder)) <> 1) then Continue;
+      if Length(MountPt) < Length(Best) then Continue;
+      Best := MountPt;
+      Result := (FsType = 'drvfs') or (Pos('aname=drvfs', Opts) > 0) or
+        ((Length(Dev) >= 3) and (Dev[2] = ':') and (Dev[3] = '\'));
+    end;
+  finally
+    CloseFile(F);
+  end;
+end;
+{$ENDIF}
+
+{ sets the hidden attribute on a context folder otb has just made, where a
+  leading dot alone does not hide it from Windows programs }
+procedure MarkHidden(const Folder: string);
+{$IFDEF LINUX}
+var
+  WinPath, Outp: string;
+{$ENDIF}
+begin
+  {$IFDEF WINDOWS}
+  FileSetAttr(Folder, FileGetAttr(Folder) or faHidden);
+  {$ENDIF}
+  {$IFDEF LINUX}
+  // WSL: Explorer shows a dot folder on a Windows drive unless it is marked
+  if GetEnvironmentVariable('WSL_DISTRO_NAME') = '' then Exit;
+  if not OnWindowsDrive(Folder) then Exit;
+  try
+    if RunCommand('wslpath', ['-w', Folder], WinPath, [poNoConsole]) and (Trim(WinPath) <> '') then
+      RunCommand('attrib.exe', ['+h', Trim(WinPath)], Outp, [poNoConsole]);
+  except
+    // no interop with Windows: the folder stays as it is
+  end;
+  {$ENDIF}
+end;
+
+function ContextFolder(const Dir: string; ACreate: Boolean): string;
+begin
+  Result := '';
+  if Dir = '' then Exit;
+  Result := IncludeTrailingPathDelimiter(Dir) + ContextDirName;
+  if DirectoryExists(Result) then Exit;
+  if not ACreate or not DirectoryIsWritable(Dir) or not ForceDirectories(Result) then
+    Exit('');
+  MarkHidden(Result);
+end;
+
+function ContextTempDir(const Dir: string): string;
+var
+  C: string;
+begin
+  C := ContextFolder(Dir, True);
+  if C <> '' then
+  begin
+    Result := C + PathDelim + 'tmp';
+    if ForceDirectories(Result) then Exit;
+  end;
+  Result := ExcludeTrailingPathDelimiter(GetTempDir(False));
+end;
+
+function ProjectTempDir: string;
+begin
+  if ContextEnabled and (SessionDir <> '') then
+    Result := ContextTempDir(SessionDir)
+  else
+    Result := ExcludeTrailingPathDelimiter(GetTempDir(False));
+end;
+
+procedure CleanContextTemp(const Dir: string);
+{$IFDEF UNIX}
+var
+  T, Name: string;
+  SR: TSearchRec;
+  Parts: TStringArray;
+  Pid: Integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  if Dir = '' then Exit;
+  T := IncludeTrailingPathDelimiter(Dir) + ContextDirName + PathDelim + 'tmp' + PathDelim;
+  if not DirectoryExists(T) then Exit;
+  if FindFirst(T + AllFilesMask, faAnyFile, SR) = 0 then
+  try
+    repeat
+      if (SR.Name = '.') or (SR.Name = '..') then Continue;
+      Name := SR.Name;
+      Parts := Name.Split(['-', '.']);
+      if Length(Parts) < 2 then Continue;
+      Pid := StrToIntDef(Parts[1], 0);
+      if (Pid <= 0) or (fpKill(Pid, 0) = 0) or (fpGetErrno = ESysEPERM) then Continue;
+      if (SR.Attr and faDirectory) <> 0 then
+        DeleteDirectory(T + SR.Name, False)
+      else
+        SysUtils.DeleteFile(T + SR.Name);
+    until FindNext(SR) <> 0;
+  finally
+    FindClose(SR);
+  end;
+  {$ENDIF}
+end;
+
 function OpenContextDb(const Dir: string; ACreate: Boolean): TCtxDb;
 var
   FN: string;
@@ -338,8 +485,7 @@ begin
   if not FileExists(FN) then
   begin
     if not ACreate then Exit;
-    if not DirectoryIsWritable(Dir) then Exit;
-    if not ForceDirectories(ExtractFilePath(FN)) then Exit;
+    if ContextFolder(Dir, True) = '' then Exit;
   end;
   try
     Result := TCtxDb.Open(FN);

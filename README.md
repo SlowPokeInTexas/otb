@@ -40,7 +40,7 @@ least to spare people the painful build process.
 | `treesitter.pas` | Tree-sitter binding (runtime loaded at run time): grammars, outline queries, syntax trees |
 | `tools/build-treesitter.sh` | Fetches and builds the tree-sitter runtime and the bundled plugins' grammars |
 | `outline.pas` | The outline: the current file's symbols under the project pane's tree (universal ctags or the language's patterns) |
-| `taggen.pas` | Generates tags: one ctags job at a time, in a thread, into `.otb/context.db`; the automatic runs |
+| `taggen.pas` | Generates tags: ctags jobs in a thread, one per directory at a time (a lock in its `.otb`), into `.otb/context.db`; the automatic runs |
 | `tagindex.pas` / `tagdlg.pas` | Reads tags from `context.db` or `tags` files (index, search, finding a tag's line again after edits); the Go to Symbol dialog |
 | `tagfirst.pas` | Searches try the tags first: Find, prompted replace, File Find and File Replace start at a name's definition |
 | `bracenav.pas` | Block navigation (braces; Pascal begin..end, repeat..until) and word completion from the file |
@@ -1372,9 +1372,13 @@ languages use ctags on a copy of the text. From Lua,
 `app.file_tags(file[, text])` returns `{source, missing, tags}` as otb makes
 them.
 
-Only one generation runs at a time, also among several running otbs.
-Background ones wait their turn; a command that would start another one says
-which is running instead. **Tools > Stop Generating Tags** (`tag_stop`) stops
+An otb runs one generation at a time; background ones wait their turn, and
+a command that would start another one says which is running instead.
+Several otbs generate at the same time when they are in different
+directories (each runs its own ctags, so together they may load the CPU
+fully); for the same directory, a lock in its `.otb` lets only one at a
+time, and the other tries again a little later. ctags' working files go in
+`.otb/tmp` beside the tags, not in the system's temp folder. **Tools > Stop Generating Tags** (`tag_stop`) stops
 it. The old tags stay in use until the new ones are complete. The right end of the
 status bar says *Generating tags...* for as long as it takes.
 

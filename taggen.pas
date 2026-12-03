@@ -3,9 +3,12 @@ unit taggen;
 { Generates tags: runs ctags and stores what it finds in the context database
   of the directory (<dir>/.otb/context.db).
 
-  All the work is done in a thread (TTagJob), and only one job runs at a
-  time, in all otb processes of the user: a lock on ConfigDir/taggen.lock
-  holds the others off.
+  All the work is done in a thread (TTagJob). One job runs at a time in an
+  otb process (others queue behind it), and one at a time per directory
+  across otb processes: a lock on <dir>/.otb/taggen.lock holds off another
+  otb tagging the same directory, while otbs in different directories tag
+  at the same time. The job's working files (file lists for ctags, its
+  output, the parts' databases) go in <dir>/.otb/tmp, with the tags.
 
   - GenerateTags and ScanTags (commands) lock editing and wait for the job;
     Esc stops it. They fail while another job runs.
@@ -242,6 +245,7 @@ end;
 
 function TTagJob.TakeLock: Boolean;
 begin
+  if FLockName = '' then Exit(True);   // no context folder: no lock to take
   {$IFDEF UNIX}
   FLock := fpOpen(FLockName, O_RDWR or O_CREAT, &600);
   if FLock = THandle(-1) then Exit(True);   // no lock file: this process' rule must do
@@ -249,6 +253,9 @@ begin
   Result := fpFlock(FLock, LOCK_EX or LOCK_NB) = 0;
   if not Result then
   begin
+    // held by another otb; any other failure (a filesystem with no locks,
+    // such as some network and WSL Windows drives): go on without one
+    Result := fpGetErrno <> ESysEWOULDBLOCK;
     fpClose(FLock);
     FLock := THandle(-1);
   end;
@@ -1329,9 +1336,12 @@ begin
   Job.FBackground := Background;
   Job.FCmd := CtagsCmd;
   Job.FLock := THandle(-1);
-  Job.FLockName := ConfigDir + 'taggen.lock';
-  Job.FTemp := IncludeTrailingPathDelimiter(GetTempDir(False)) +
-    Format('otb-tags-%d-%d.tmp', [GetProcessID, GetTickCount64]);
+  // the lock and the working files are the directory's own
+  CleanContextTemp(Dir);
+  Job.FLockName := ContextFolder(Dir, True);
+  if Job.FLockName <> '' then Job.FLockName := Job.FLockName + PathDelim + 'taggen.lock';
+  Job.FTemp := IncludeTrailingPathDelimiter(ContextTempDir(Dir)) +
+    Format('tags-%d-%d.tmp', [GetProcessID, GetTickCount64]);
   Job.FStart := GetTickCount64;
   Job.Start;
 end;
@@ -1365,7 +1375,7 @@ begin
   try
     if J.FLocked then
     begin
-      // another otb is at it: later
+      // another otb is tagging this directory: later
       if not Closing and (J.FQueued <> nil) then
       begin
         Queue.Insert(0, J.FQueued);
@@ -1602,7 +1612,7 @@ begin
   end;
   EndJob(J);
   try
-    if J.FLocked then Fail('Another otb is generating tags; try again when it is done.');
+    if J.FLocked then Fail('Another otb is generating the tags of ' + Dir + '; try again when it is done.');
     if J.FError <> '' then Fail(J.FError);
     if J.FStopped then
     begin

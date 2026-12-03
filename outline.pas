@@ -577,7 +577,8 @@ begin
   begin
     // the text as it is now, under the same name so ctags picks the parser
     if Inp.FileName <> '' then FN := ExtractFileName(Inp.FileName) else FN := 'untitled';
-    Tmp := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'otb-outline-' +
+    // in the project's .otb/tmp: ctags (a snap's, say) may have a /tmp of its own
+    Tmp := IncludeTrailingPathDelimiter(ProjectTempDir) + 'outline-' +
       IntToStr(GetProcessID) + '-' + IntToStr(InterLockedIncrement(TempCounter));
     ForceDirectories(Tmp);
     FN := IncludeTrailingPathDelimiter(Tmp) + FN;
@@ -1341,11 +1342,15 @@ var
   ResultSyms: TSymbolArray = nil;
   ResultSource: string = '';
   ResultIndex: ITagIndex = nil;
+  { workers running (they free themselves): waited for at exit, so none is
+    still in the tag index's cache when its unit is finalized }
+  Workers: LongInt = 0;
 
 constructor TOutlineWorker.Start(const AInp: TOutlineInput);
 begin
   FInp := AInp;
   FreeOnTerminate := True;
+  InterLockedIncrement(Workers);
   inherited Create(False);
 end;
 
@@ -1355,6 +1360,7 @@ var
   Src: string;
   Ix: ITagIndex;
 begin
+  try
   try
     S := ParseOutline(FInp, Src);
   except
@@ -1379,6 +1385,18 @@ begin
   finally
     LeaveCriticalSection(ResultLock);
   end;
+  finally
+    InterLockedDecrement(Workers);
+  end;
+end;
+
+{ waits (at most MaxMs) for the running workers to finish }
+procedure WaitForWorkers(MaxMs: Integer);
+var
+  Until_: QWord;
+begin
+  Until_ := GetTickCount64 + QWord(MaxMs);
+  while (Workers > 0) and (GetTickCount64 < Until_) do Sleep(10);
 end;
 
 { ---- the view ---- }
@@ -3464,4 +3482,7 @@ initialization
   RegisterCommand('outline_sort_line', @CmdOutlineSortLine, 'Show the outline''s symbols in the order they come in the file.');
   RegisterCommand('outline_sort', @CmdOutlineSort, 'Switch the outline between symbols by name and in file order.');
   RegisterCommand('outline_search', @CmdOutlineSearch, 'Move to the outline''s search box (narrows the tree or the list as you type).');
+finalization
+  WaitForWorkers(5000);
+
 end.
