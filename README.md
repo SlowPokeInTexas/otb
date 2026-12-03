@@ -941,7 +941,8 @@ moves there), **Gutter** (`toggle_gutter`) and **Line Numbers**
 The **gutter** (off by default) adds a script marks column, a marks column,
 change bars for edited lines, a separator and the fold column to the left
 edge of every window. Line numbers are a separate toggle and can be shown
-with or without it.
+with or without it. Right-click the gutter while it is on for a menu
+with **Hide Gutter** (the same `toggle_gutter` command).
 
 ### Scripting the gutter
 
@@ -1414,7 +1415,8 @@ colours: normal text, the marked block, search highlights, the gutter,
 window titles, and the syntax highlighting colours. Pick an item, then click
 a colour in the grid: the **left button sets the text colour, the right
 button the background**. The grid marks the item's colours with FG and BG.
-**Off** gives the gutter the window title colours, and draws a syntax item
+**Off** (the default) gives the gutter the text background with a touch of
+the text colour, and dimmed text for line numbers; it draws a syntax item
 in the normal text colour. **Bold** and **Italic** apply to syntax items.
 **Syntax Highlighting On** switches all of it. **Define...** adds a colour
 of your own to the custom colours (select an empty slot first to put it

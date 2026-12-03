@@ -14,7 +14,7 @@ interface
 uses
   Classes, SysUtils, StrUtils, Math, Forms, Controls, Graphics, Dialogs, ExtCtrls,
   StdCtrls, ComCtrls, LCLType, LCLIntf, LazUTF8, LazFileUtils, Clipbrd, URIParser,
-  fgl, SynEdit, SynEditKeyCmds, SynEditPointClasses,
+  fgl, Menus, SynEdit, SynEditKeyCmds, SynEditPointClasses,
   buffers, editorframe, winlayout, mdiwin, luahost, keynames, menubar;
 
 type
@@ -151,6 +151,8 @@ type
     function KeyForCommand(const Command: string): string;
     procedure FocusActive;
     procedure GutterClicked(Sender: TObject; Line: Integer; const Part: string);
+    { the gutter's context menu: Hide Gutter }
+    procedure GutterMenuHide(Sender: TObject);
     { redraws every window's gutter (marks or gutter options changed) }
     procedure RefreshGutters;
     { runs a command for the project pane (ignored while one runs) }
@@ -344,6 +346,7 @@ procedure LanguagesChanged; forward;
 
 procedure TMainForm.FormCreate(Sender: TObject);
 var
+  GutterItem: TMenuItem;
   I: Integer;
   B: TBuffer;
   F: TEditorFrame;
@@ -386,6 +389,11 @@ begin
   FDialogMap := TStringList.Create;
   ResetDialogMap;
   OnGutterClickHook := @GutterClicked;
+  GutterContextMenu := TPopupMenu.Create(Self);
+  GutterItem := TMenuItem.Create(GutterContextMenu);
+  GutterItem.Caption := 'Hide Gutter';
+  GutterItem.OnClick := @GutterMenuHide;
+  GutterContextMenu.Items.Add(GutterItem);
   LargeProgress := @LargeProgressMsg;
   // the prompt line: the theme's panel colour, the prompt itself on bright
   // yellow (black on yellow reads in light and dark themes)
@@ -1378,6 +1386,12 @@ end;
 procedure TMainForm.QueueMenuCommand(const ACmd: string);
 begin
   MenuCommand(ACmd, ACmd);
+end;
+
+procedure TMainForm.GutterMenuHide(Sender: TObject);
+begin
+  // as View > Gutter: a command, so it is recorded and scriptable
+  ExecuteTop('toggle_gutter', -1);
 end;
 
 procedure TMainForm.GutterClicked(Sender: TObject; Line: Integer; const Part: string);

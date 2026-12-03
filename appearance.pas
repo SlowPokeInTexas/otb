@@ -165,7 +165,7 @@ begin
   P := ColorVar(Key);
   if P <> nil then
   begin
-    // only the gutter can be "off" (it then takes the title colours)
+    // only the gutter can be "off" (it then takes colours from the text's)
     if (Trim(Value) = '') and ((Key = 'gutter_fg') or (Key = 'gutter_bg')) then
       P^ := clNone
     else if ParseColorValue(Value, C) then
@@ -759,10 +759,7 @@ begin
   case It.Kind of
     ikPair:
       if (It.FgKey = 'gutter_fg') and (Val('gutter_fg') = '') then
-      begin
-        Fg := ColorOf('title_fg', Fg);
-        Bg := ColorOf('title_bg', Bg);
-      end
+        DefaultGutterColors(Bg, Fg, Bg, Fg)
       else
       begin
         Fg := ColorOf(It.FgKey, Fg);
@@ -848,7 +845,7 @@ begin
       begin
         FOff.Checked := Val('gutter_fg') = '';
         FHint.Caption := 'Left click a colour for the text, right click for the ' +
-          'background. Off: the gutter takes the window title colours.';
+          'background. Off: the gutter takes colours close to the text''s.';
       end
       else
         FHint.Caption := 'Left click a colour for the text, right click for the background.';
@@ -884,6 +881,7 @@ var
   I: Integer;
   It: TColorItem;
   St: TSyntaxStyle;
+  GBg, GFg: TColor;
 begin
   I := Item;
   if I < 0 then Exit;
@@ -894,9 +892,10 @@ begin
       begin
         if (It.FgKey = 'gutter_fg') and (Val('gutter_fg') = '') then
         begin
-          // turning the gutter's own colours on: start from the title's
-          FScheme.Values['gutter_fg'] := Val('title_fg');
-          FScheme.Values['gutter_bg'] := Val('title_bg');
+          // turning the gutter's own colours on: start from its default ones
+          DefaultGutterColors(ColorOf('bg', clNavy), ColorOf('fg', clWhite), GBg, GFg);
+          FScheme.Values['gutter_fg'] := HexColor(GFg);
+          FScheme.Values['gutter_bg'] := HexColor(GBg);
         end;
         if Fore then FScheme.Values[It.FgKey] := HexColor(C)
         else FScheme.Values[It.BgKey] := HexColor(C);

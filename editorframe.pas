@@ -40,7 +40,7 @@ type
       marks (gutter.mark); its width in characters }
     GutterScript: Boolean;
     GutterScriptChars: Integer;
-    GutterBg, GutterFg: TColor;  // clNone: the title colours
+    GutterBg, GutterFg: TColor;  // clNone: from the text colours (DefaultGutterColors)
     Highlight: string;          // highlighted everywhere (Global Expression Highlight)
     HighlightOptions: TSynSearchOptions;
   end;
@@ -134,6 +134,16 @@ var
   OnGutterClickHook: TGutterClickHook = nil;
   { the editor's right-click menu (lsp.pas fills it as it opens) }
   EditorContextMenu: TPopupMenu = nil;
+
+{ the gutter's colours when the scheme sets none: the text background with
+  a touch of the text colour (just set apart from it, in light and dark
+  schemes alike), and the text colour dimmed towards the background }
+procedure DefaultGutterColors(Bg, Fg: TColor; out GBg, GFg: TColor);
+
+var
+  { shown for a right-click on the gutter while it is on (main.pas: Hide
+    Gutter) }
+  GutterContextMenu: TPopupMenu = nil;
   { Ctrl+hover: may the name at (byte column, line) be a link? }
   EditorLinkAllowed: function(Frame: TEditorFrame; Col, Line: Integer): Boolean = nil;
   { Ctrl+click on a link (the caret is on it) }
@@ -147,6 +157,26 @@ function MarkModeToStr(M: TMarkMode): string;
 function StrToMarkMode(const S: string): TMarkMode;
 
 implementation
+
+
+procedure DefaultGutterColors(Bg, Fg: TColor; out GBg, GFg: TColor);
+
+  function Mix(B, C: TColor; Part: Integer): TColor;   // Part/256 of B
+  var
+    X, Y: LongInt;
+  begin
+    X := ColorToRGB(B);
+    Y := ColorToRGB(C);
+    Result := RGBToColor(
+      (Red(X) * Part + Red(Y) * (256 - Part)) div 256,
+      (Green(X) * Part + Green(Y) * (256 - Part)) div 256,
+      (Blue(X) * Part + Blue(Y) * (256 - Part)) div 256);
+  end;
+
+begin
+  GBg := Mix(Bg, Fg, 236);
+  GFg := Mix(Fg, Bg, 150);
+end;
 
 {$R *.lfm}
 
@@ -398,6 +428,15 @@ procedure TEditorFrame.EditorContextPopup(Sender: TObject; MousePos: TPoint;
 var
   P: TPoint;
 begin
+  // on the gutter, while it is on: the gutter's own menu
+  if (MousePos.X >= 0) and (MousePos.X < FEditor.Gutter.Width) and
+    EditorOptions.Gutter and (GutterContextMenu <> nil) then
+  begin
+    Handled := True;
+    GutterContextMenu.PopUp(FEditor.ClientToScreen(MousePos).X,
+      FEditor.ClientToScreen(MousePos).Y);
+    Exit;
+  end;
   // a right-click away from the block puts the caret on what was clicked,
   // so the menu's commands are about that name
   if (MousePos.X >= 0) and (MousePos.X >= FEditor.Gutter.Width) then
@@ -676,8 +715,9 @@ begin
   FEditor.Font.Color := O.Fg;
   FEditor.SelectedColor.Background := O.SelBg;
   FEditor.SelectedColor.Foreground := O.SelFg;
-  if O.GutterBg <> clNone then GBg := O.GutterBg else GBg := O.TitleBg;
-  if O.GutterFg <> clNone then GFg := O.GutterFg else GFg := O.TitleFg;
+  DefaultGutterColors(O.Bg, O.Fg, GBg, GFg);
+  if O.GutterBg <> clNone then GBg := O.GutterBg;
+  if O.GutterFg <> clNone then GFg := O.GutterFg;
   FEditor.Gutter.Color := GBg;
   FEditor.Gutter.LineNumberPart.MarkupInfo.Background := GBg;
   FEditor.Gutter.LineNumberPart.MarkupInfo.Foreground := GFg;
