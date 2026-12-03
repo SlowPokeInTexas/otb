@@ -20,12 +20,12 @@ const
   { the Brief keymap's version: a saved copy of it (keymaps/brief.keys)
     records the version it was saved at ("@keys N"), and gets the keys
     added since, when their key is still free there }
-  BriefKeysVersion = 3;
+  BriefKeysVersion = 4;
   { the keys added to the Brief keymap after copies of it could be saved:
     version, key, command, and the command the key had before ('' none: a
     new key). A key that still has that old command in a saved copy gets the
     new one; one the user changed is left alone. }
-  AddedBriefKeys: array[0..9] of array[0..3] of string = (
+  AddedBriefKeys: array[0..11] of array[0..3] of string = (
     ('1', 'Ctrl+G', 'fold_rules', ''),
     ('1', 'Ctrl+Shift+G', 'fold_rule_add', ''),
     ('2', 'Ctrl+Alt+N', 'next_problem', ''),
@@ -35,7 +35,11 @@ const
     ('3', 'Ctrl+Shift+[', 'match_open_brace', ''),
     ('3', 'Ctrl+]', 'match_close_brace', ''),
     ('3', 'Ctrl+Shift+]', 'match_close_brace', ''),
-    ('3', 'Alt+T', 'complete_word', 'translate_forward'));
+    ('3', 'Alt+T', 'complete_word', 'translate_forward'),
+    // Ctrl+G goes to a line; the fold rules move to Ctrl+Alt+G (in this
+    // order: a copy where fold_rules lost Ctrl+G then gets the new key)
+    ('4', 'Ctrl+G', 'goto_line', 'fold_rules'),
+    ('4', 'Ctrl+Alt+G', 'fold_rules', ''));
 
 implementation
 
@@ -43,13 +47,13 @@ uses
   main;
 
 const
-  DefaultKeys: array[0..111] of array[0..1] of string = (
+  DefaultKeys: array[0..112] of array[0..1] of string = (
     // cursor movement
     ('Left', 'left'), ('Right', 'right'), ('Up', 'up'), ('Down', 'down'),
     ('Home', 'home'), ('End', 'end_key'), ('PgUp', 'page_up'), ('PgDn', 'page_down'),
     ('Ctrl+PgUp', 'top_of_buffer'), ('Ctrl+PgDn', 'end_of_buffer'),
     ('Ctrl+Home', 'top_of_window'), ('Ctrl+End', 'end_of_window'),
-    ('Ctrl+Left', 'word_left'), ('Ctrl+Right', 'word_right'), ('Alt+G', 'goto_line'),
+    ('Ctrl+Left', 'word_left'), ('Ctrl+Right', 'word_right'), ('Alt+G', 'goto_line'), ('Ctrl+G', 'goto_line'),
     // scrolling
     ('Ctrl+D', 'scroll_down'), ('Ctrl+E', 'scroll_up'), ('Ctrl+T', 'line_to_top'),
     // blocks: Ctrl+[ and Ctrl+{ to the opening brace, Ctrl+] and Ctrl+} to the closing one
@@ -102,7 +106,7 @@ const
     // compiling (Brief)
     ('Alt+F10', 'compile'), ('Ctrl+N', 'next_error'), ('Ctrl+P', 'previous_error'),
     // fold rules (cmdfold.pas)
-    ('Ctrl+G', 'fold_rules'), ('Ctrl+Shift+G', 'fold_rule_add')
+    ('Ctrl+Alt+G', 'fold_rules'), ('Ctrl+Shift+G', 'fold_rule_add')
   );
 
   { The menu, laid out like Multi-Edit 2008's (Brief keymap). Two spaces of

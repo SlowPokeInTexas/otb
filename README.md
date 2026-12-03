@@ -603,7 +603,7 @@ changes.
 | Alt+D | delete line | F4 + arrow | delete window |
 | Alt+E | edit file | Alt+F2 | zoom window |
 | Alt+F | file name / position | F5 / Alt+S | search forward |
-| Alt+G | go to line | Alt+F5 | search backward |
+| Alt+G, Ctrl+G | go to line | Alt+F5 | search backward |
 | Alt+H | key list (Enter runs one) | Shift+F5 | search again |
 | Alt+I | insert/overstrike | Ctrl+F5 / Ctrl+F6 | case / regex toggle |
 | Alt+J | jump to bookmark | F6 | translate forward |
@@ -625,6 +625,7 @@ changes.
 | Alt+F10 | compile | Ctrl+N / Ctrl+P | next / previous error |
 | Alt+T | complete the word (again: next) | Ctrl+[ / Ctrl+{ | to the block's opening brace |
 | Shift+F10, Menu | open the menu bar | Ctrl+] / Ctrl+} | to the block's closing brace |
+| Ctrl+Alt+G | the file's fold rules | Ctrl+Shift+G | a fold rule from the marked block |
 
 **Blocks.** Ctrl+[ or Ctrl+{ (`match_open_brace`) goes to the opening brace
 of the block the cursor is in; Ctrl+] or Ctrl+} (`match_close_brace`) to its
