@@ -88,6 +88,7 @@ type
     procedure EditorMouseLink(Sender: TObject; X, Y: Integer; var AllowMouseLink: Boolean);
     procedure EditorClickLink(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure EditorContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+    procedure UseEditorMenuOnFolds;
     procedure RulerPaint(Sender: TObject);
     function GetRulerVisible: Boolean;
     procedure SetRulerVisible(AValue: Boolean);
@@ -283,6 +284,7 @@ begin
   // names with tags or a language server: underlined on Ctrl+hover, Ctrl+click goes there
   // (set before OnStatusChange: changing it reports a status change)
   FEditor.MouseOptions := FEditor.MouseOptions + [emShowCtrlMouseLinks];
+  UseEditorMenuOnFolds;
   FEditor.OnMouseLink := @EditorMouseLink;
   FEditor.OnClickLink := @EditorClickLink;
   FEditor.OnContextPopup := @EditorContextPopup;
@@ -426,6 +428,23 @@ begin
   if (Button <> mbLeft) or not Assigned(EditorLinkClick) then Exit;
   FEditor.LogicalCaretXY := FEditor.PixelsToLogicalPos(Point(X, Y));
   EditorLinkClick(Self);
+end;
+
+{ a right-click on the fold column opens the editor's context menu (with
+  Hide / Show Gutter), not SynEdit's own fold menu, which shows nothing
+  when there is nothing to fold }
+procedure TEditorFrame.UseEditorMenuOnFolds;
+var
+  A: TSynEditMouseActions;
+  I: Integer;
+begin
+  // SynEdit uses its built-in actions unless told to use the editable
+  // copies: those start as the same defaults, and only this one changes
+  FEditor.MouseOptions := FEditor.MouseOptions + [emUseMouseActions];
+  FEditor.ResetMouseActions;
+  A := FEditor.Gutter.CodeFoldPart.MouseActions;
+  for I := 0 to A.Count - 1 do
+    if A[I].Command = emcCodeFoldContextMenu then A[I].Command := emcContextMenu;
 end;
 
 procedure TEditorFrame.EditorContextPopup(Sender: TObject; MousePos: TPoint;
