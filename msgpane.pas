@@ -1,63 +1,67 @@
 unit msgpane;
 
 { The message pane: a panel along the bottom of the main window, above the
-  message line, with three tabs:
+  message line, with a view per tab (viewtabs.pas):
 
     Messages - every message shown on the message line, with the time
     Errors   - script errors in full (Lua tracebacks, plugin load errors)
     Console  - what scripts print (Lua print())
-
     Find     - File Find's results, a page per search (findpane.pas)
+
+  and the views scripts and plugins add (view.define with pane = "bottom").
+  Every tab can be closed (its x, a middle click, view_close, view.close)
+  and opened again (the strip's right-click menu, view_open, view.open, or
+  the command that shows it, such as show_errors).
 
   It collapses to its tab strip; clicking a tab opens it again. A tab that
   got new lines while it could not be seen shows how many; unseen errors
-  show in red. The open/collapsed state, height and tab are kept in
-  ConfigDir/messagepane.
+  show in red. The open/collapsed state, height, current tab and closed
+  tabs are kept in ConfigDir/messagepane.
 
   Commands: view_messages (open / collapse), messages_focus, show_messages,
-  show_errors, show_console, show_find, messages_clear. Esc in the pane goes back to
-  the editor. }
+  show_errors, show_console, show_find, messages_clear. Esc in the pane goes
+  back to the editor. }
 
 {$mode objfpc}{$H+}
 
 interface
 
 uses
-  Classes, SysUtils, Controls, ExtCtrls, StdCtrls, Buttons, Graphics, LCLType,
-  Math, findpane;
+  Classes, SysUtils, Controls, ExtCtrls, StdCtrls, Graphics, LCLType,
+  Math, findpane, viewtabs;
 
 type
   TMsgTab = (mtMessages, mtErrors, mtConsole, mtFind);
 
-  TMessagePane = class(TPanel)
+  TMessagePane = class(TViewPane)
   private
-    FHeader: TPanel;
-    FTabs: array[TMsgTab] of TSpeedButton;
+    FViews: array[TMsgTab] of TPaneView;
     FMemos: array[TMsgTab] of TMemo;
-    FUnseen: array[TMsgTab] of Integer;
     FLast: array[TMsgTab] of string;    // the last entry, for repeats
     FRepeats: array[TMsgTab] of Integer;
-    FBtnToggle: TSpeedButton;
-    FBtnClear: TSpeedButton;
+    FActToggle, FActClear: Integer;
     FSplitter: TSplitter;
     FFind: TFindView;     // the Find tab's content (its memo is never shown)
-    FTab: TMsgTab;
     FCollapsed: Boolean;
     FOpenHeight: Integer;
     FLoading: Boolean;
-    function HeaderHeight: Integer;
     procedure SetBottomHeight(H: Integer);
     procedure SetCollapsed(AValue: Boolean);
+    function GetTab: TMsgTab;
     procedure SetTab(AValue: TMsgTab);
     procedure SetOpenHeight(AValue: Integer);
-    procedure UpdateCaptions;
-    procedure ShowContent;
+    procedure UpdateActions;
     procedure ScrollToEnd(T: TMsgTab);
-    procedure TabClick(Sender: TObject);
     procedure ToggleClick(Sender: TObject);
     procedure ClearClick(Sender: TObject);
     procedure MemoKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure SplitterMoved(Sender: TObject);
+    procedure StripResize(Sender: TObject);
+    procedure ViewShown(V: TPaneView; AShown: Boolean);
+  protected
+    function GetPaneCollapsed: Boolean; override;
+    procedure SetPaneCollapsed(AValue: Boolean); override;
+    procedure StripChange(Sender: TObject); override;
   public
     constructor CreatePane(AOwner: TComponent; AParent: TWinControl; Above: TControl);
     { appends S (one or more lines) to a tab; Stamp puts the time first }
@@ -66,15 +70,21 @@ type
     { a File Find's results: a new page on the Find tab, shown }
     procedure AddFindSet(S: TFindSet);
     procedure GetLines(T: TMsgTab; List: TStrings);
+    { opens the pane and moves to the current tab's content }
     procedure FocusMemo;
     { the text's font; '' / 0 for the default (a fixed-pitch font) }
     procedure SetTextFont(const AName: string; ASize: Integer);
-    { opens the pane on tab T }
+    { opens the pane on tab T (giving it its tab again if it was closed) }
     procedure ShowTab(T: TMsgTab);
+    { the built-in view of T }
+    function ViewOf(T: TMsgTab): TPaneView;
+    { V is one of the built-in views: which }
+    function BuiltinTab(V: TPaneView; out T: TMsgTab): Boolean;
     procedure LoadState;
-    procedure SaveState;
+    procedure SaveState; override;
     property Collapsed: Boolean read FCollapsed write SetCollapsed;
-    property Tab: TMsgTab read FTab write SetTab;
+    { the current tab when it is a built-in one (else Messages) }
+    property Tab: TMsgTab read GetTab write SetTab;
     property OpenHeight: Integer read FOpenHeight write SetOpenHeight;
     property FindView: TFindView read FFind;
   end;
@@ -88,7 +98,7 @@ const
 var
   MessagePane: TMessagePane = nil;
 
-{ 'messages' / 'errors' / 'console' -> the tab; False if unknown }
+{ 'messages' / 'errors' / 'console' / 'find' -> the tab; False if unknown }
 function MsgTabFromName(const S: string; out T: TMsgTab): Boolean;
 
 implementation
@@ -119,68 +129,35 @@ end;
 
 constructor TMessagePane.CreatePane(AOwner: TComponent; AParent: TWinControl;
   Above: TControl);
+const
+  Hints: array[TMsgTab] of string = (
+    'Every message shown on the message line',
+    'Script errors in full',
+    'What scripts print',
+    'File Find''s results');
 var
   T: TMsgTab;
+  V: TPaneView;
 begin
   inherited Create(AOwner);
   BevelOuter := bvNone;
   Caption := '';
   FOpenHeight := DefaultHeight;
   FCollapsed := True;
-  FTab := mtMessages;
   Align := alBottom;
   // alBottom controls stack by position: start just above Above
-  Height := HeaderHeight;
+  Height := 24;
   if Above <> nil then Top := Above.Top - Height;
   Parent := AParent;
 
-  FHeader := TPanel.Create(Self);
-  FHeader.Parent := Self;
-  FHeader.Align := alTop;
-  FHeader.Height := HeaderHeight;
-  FHeader.BevelOuter := bvNone;
-  FHeader.Caption := '';
-
-  FBtnToggle := TSpeedButton.Create(Self);
-  FBtnToggle.Parent := FHeader;
-  FBtnToggle.Align := alRight;
-  FBtnToggle.Width := 24;
-  FBtnToggle.Flat := True;
-  FBtnToggle.ShowHint := True;
-  FBtnToggle.OnClick := @ToggleClick;
-
-  FBtnClear := TSpeedButton.Create(Self);
-  FBtnClear.Parent := FHeader;
-  FBtnClear.Align := alRight;
-  FBtnClear.Width := 48;
-  FBtnClear.Flat := True;
-  FBtnClear.Caption := 'Clear';
-  FBtnClear.Hint := 'Clear this tab';
-  FBtnClear.ShowHint := True;
-  FBtnClear.OnClick := @ClearClick;
-
-  for T := High(TMsgTab) downto Low(TMsgTab) do   // alLeft: last added is rightmost
-  begin
-    FTabs[T] := TSpeedButton.Create(Self);
-    FTabs[T].Parent := FHeader;
-    FTabs[T].Align := alLeft;
-    FTabs[T].Width := 96;
-    FTabs[T].Flat := True;
-    FTabs[T].GroupIndex := 1;
-    FTabs[T].Tag := Ord(T);
-    FTabs[T].OnClick := @TabClick;
-  end;
-  // keep the order Messages, Errors, Console, Find from the left
-  FTabs[mtMessages].Left := 0;
-  FTabs[mtErrors].Left := 100;
-  FTabs[mtConsole].Left := 200;
-  FTabs[mtFind].Left := 300;
+  FStrip.Parent := Self;
+  FStrip.OnResize := @StripResize;
+  FActClear := FStrip.AddAction('Clear', 'Clear this tab', @ClearClick);
+  FActToggle := FStrip.AddAction(#$E2#$96#$B4, 'Open the message pane', @ToggleClick);
 
   for T := Low(TMsgTab) to High(TMsgTab) do
   begin
     FMemos[T] := TMemo.Create(Self);
-    FMemos[T].Parent := Self;
-    FMemos[T].Align := alClient;
     FMemos[T].ReadOnly := True;
     FMemos[T].WordWrap := False;
     FMemos[T].ScrollBars := ssAutoBoth;
@@ -193,11 +170,24 @@ begin
     {$ENDIF}
     FMemos[T].Visible := False;
     FMemos[T].OnKeyDown := @MemoKeyDown;
+    FMemos[T].Parent := Self;
+    FMemos[T].Align := alClient;
   end;
   FFind := TFindView.Create(Self);
   FFind.Parent := Self;
   FFind.Align := alClient;
   FFind.Visible := False;
+
+  for T := Low(TMsgTab) to High(TMsgTab) do
+  begin
+    V := TPaneView.Create(MsgTabNames[T], MsgTabCaptions[T], vkBuiltin);
+    V.Hint := Hints[T];
+    V.Alert := T = mtErrors;
+    if T = mtFind then V.Content := FFind else V.Content := FMemos[T];
+    V.OnShown := @ViewShown;
+    FViews[T] := V;
+    FStrip.AddView(V);
+  end;
 
   FSplitter := TSplitter.Create(AOwner);
   FSplitter.Align := alBottom;
@@ -209,13 +199,27 @@ begin
   FSplitter.Visible := False;
   FSplitter.OnMoved := @SplitterMoved;
 
-  FTabs[FTab].Down := True;
-  UpdateCaptions;
+  ViewPanes[vhBottom] := Self;
+  UpdateActions;
 end;
 
-function TMessagePane.HeaderHeight: Integer;
+function TMessagePane.ViewOf(T: TMsgTab): TPaneView;
 begin
-  Result := 24;
+  Result := FViews[T];
+end;
+
+function TMessagePane.BuiltinTab(V: TPaneView; out T: TMsgTab): Boolean;
+var
+  X: TMsgTab;
+begin
+  for X := Low(TMsgTab) to High(TMsgTab) do
+    if FViews[X] = V then
+    begin
+      T := X;
+      Exit(True);
+    end;
+  T := mtMessages;
+  Result := False;
 end;
 
 { changes the height keeping the bottom edge, so the pane stays above the
@@ -231,47 +235,35 @@ begin
   end;
 end;
 
-procedure TMessagePane.UpdateCaptions;
-var
-  T: TMsgTab;
-  S: string;
+{ the strip took more or fewer rows: a collapsed pane is just the strip }
+procedure TMessagePane.StripResize(Sender: TObject);
 begin
-  for T := Low(TMsgTab) to High(TMsgTab) do
-  begin
-    S := MsgTabCaptions[T];
-    if FUnseen[T] > 0 then S := S + Format(' (%d)', [FUnseen[T]]);
-    FTabs[T].Caption := S;
-    if (T = mtErrors) and (FUnseen[T] > 0) then FTabs[T].Font.Color := clRed
-    else FTabs[T].Font.Color := clDefault;
-    // the current tab is bold (and underlined while open)
-    if T = FTab then
-    begin
-      if FCollapsed then FTabs[T].Font.Style := [fsBold]
-      else FTabs[T].Font.Style := [fsBold, fsUnderline];
-    end
-    else if (T = mtErrors) and (FUnseen[T] > 0) then FTabs[T].Font.Style := [fsBold]
-    else FTabs[T].Font.Style := [];
-  end;
-  if FCollapsed then
-  begin
-    FBtnToggle.Caption := #$E2#$96#$B4;   // ▴
-    FBtnToggle.Hint := 'Open the message pane';
-  end
-  else
-  begin
-    FBtnToggle.Caption := #$E2#$96#$BE;   // ▾
-    FBtnToggle.Hint := 'Collapse the message pane';
-  end;
+  if FCollapsed and (Height <> FStrip.Height) then SetBottomHeight(FStrip.Height);
 end;
 
-{ the open tab's memo (or the Find view) shows, the others do not }
-procedure TMessagePane.ShowContent;
+procedure TMessagePane.UpdateActions;
+var
+  V: TPaneView;
+begin
+  if FCollapsed then
+    FStrip.SetAction(FActToggle, #$E2#$96#$B4, 'Open the message pane')     // ▴
+  else
+    FStrip.SetAction(FActToggle, #$E2#$96#$BE, 'Collapse the message pane'); // ▾
+  V := FStrip.Active;
+  FStrip.SetAction(FActClear, 'Clear', 'Clear this tab', (V <> nil) and (V.Kind <> vkTree));
+end;
+
+procedure TMessagePane.ViewShown(V: TPaneView; AShown: Boolean);
 var
   T: TMsgTab;
 begin
-  for T := Low(TMsgTab) to High(TMsgTab) do
-    FMemos[T].Visible := not FCollapsed and (T = FTab) and (T <> mtFind);
-  FFind.Visible := not FCollapsed and (FTab = mtFind);
+  if AShown and BuiltinTab(V, T) then ScrollToEnd(T);
+end;
+
+procedure TMessagePane.StripChange(Sender: TObject);
+begin
+  UpdateActions;
+  if not FLoading then SaveState;
 end;
 
 procedure TMessagePane.AddFindSet(S: TFindSet);
@@ -288,7 +280,7 @@ end;
 
 procedure TMessagePane.ScrollToEnd(T: TMsgTab);
 begin
-  if FMemos[T].Lines.Count > 0 then
+  if (T <> mtFind) and (FMemos[T].Lines.Count > 0) then
     FMemos[T].CaretPos := Point(0, FMemos[T].Lines.Count - 1);
 end;
 
@@ -341,10 +333,10 @@ begin
       L.Free;
     end;
   end;
-  if FCollapsed or (T <> FTab) then
+  if not FViews[T].Shown then
   begin
-    Inc(FUnseen[T]);
-    UpdateCaptions;
+    Inc(FViews[T].Unseen);
+    FStrip.Changed;
   end
   else
     ScrollToEnd(T);
@@ -356,8 +348,8 @@ begin
   FMemos[T].Lines.Clear;
   FLast[T] := '';
   FRepeats[T] := 0;
-  FUnseen[T] := 0;
-  UpdateCaptions;
+  FViews[T].Unseen := 0;
+  FStrip.Changed;
 end;
 
 procedure TMessagePane.GetLines(T: TMsgTab; List: TStrings);
@@ -366,39 +358,39 @@ begin
   else List.Assign(FMemos[T].Lines);
 end;
 
-procedure TMessagePane.SetTab(AValue: TMsgTab);
-var
-  T: TMsgTab;
+function TMessagePane.GetTab: TMsgTab;
 begin
-  FTab := AValue;
-  FTabs[FTab].Down := True;
-  if not FCollapsed then
-  begin
-    ShowContent;
-    FUnseen[FTab] := 0;
-    ScrollToEnd(FTab);
-  end;
-  UpdateCaptions;
-  if not FLoading then SaveState;
+  if not BuiltinTab(FStrip.Active, Result) then Result := mtMessages;
+end;
+
+procedure TMessagePane.SetTab(AValue: TMsgTab);
+begin
+  FStrip.Active := FViews[AValue];   // opens it when closed
+end;
+
+function TMessagePane.GetPaneCollapsed: Boolean;
+begin
+  Result := FCollapsed;
+end;
+
+procedure TMessagePane.SetPaneCollapsed(AValue: Boolean);
+begin
+  Collapsed := AValue;
 end;
 
 procedure TMessagePane.SetCollapsed(AValue: Boolean);
 var
-  T: TMsgTab;
   WasFocused: Boolean;
 begin
   if FCollapsed = AValue then Exit;
-  WasFocused := False;
-  for T := Low(TMsgTab) to High(TMsgTab) do
-    if FMemos[T].Focused then WasFocused := True;
-  if FFind.ContainsControl(Screen.ActiveControl) then WasFocused := True;
+  WasFocused := ContainsControl(Screen.ActiveControl);
   FCollapsed := AValue;
   if FCollapsed then
   begin
-    if Height > HeaderHeight then FOpenHeight := Height;
-    ShowContent;
+    if Height > FStrip.Height then FOpenHeight := Height;
+    FStrip.ContentShown := False;
     FSplitter.Visible := False;
-    SetBottomHeight(HeaderHeight);
+    SetBottomHeight(FStrip.Height);
     if WasFocused then MainForm.FocusActive;
   end
   else
@@ -406,11 +398,9 @@ begin
     SetBottomHeight(FOpenHeight);
     FSplitter.Visible := True;
     FSplitter.Top := Top - FSplitter.Height;
-    ShowContent;
-    FUnseen[FTab] := 0;
-    ScrollToEnd(FTab);
+    FStrip.ContentShown := True;
   end;
-  UpdateCaptions;
+  UpdateActions;
   if not FLoading then SaveState;
 end;
 
@@ -425,8 +415,7 @@ procedure TMessagePane.ShowTab(T: TMsgTab);
 begin
   FLoading := True;   // one save at the end
   try
-    Collapsed := False;
-    Tab := T;
+    ShowView(FViews[T], False);
   finally
     FLoading := False;
   end;
@@ -436,6 +425,8 @@ end;
 procedure TMessagePane.SetTextFont(const AName: string; ASize: Integer);
 var
   T: TMsgTab;
+  I: Integer;
+  C: TWinControl;
 begin
   for T := Low(T) to High(T) do
   begin
@@ -444,19 +435,28 @@ begin
       {$IFDEF WINDOWS}FMemos[T].Font.Name := 'Consolas';{$ELSE}FMemos[T].Font.Name := 'Monospace';{$ENDIF}
     FMemos[T].Font.Size := Max(ASize, 0);
   end;
+  // the scripts' text views too
+  for I := 0 to FStrip.Count - 1 do
+  begin
+    C := FStrip.View(I).Content;
+    if C is TTextContent then
+    begin
+      C.Font.Name := FMemos[mtMessages].Font.Name;
+      C.Font.Size := FMemos[mtMessages].Font.Size;
+    end;
+  end;
   FFind.SetListFont(AName, ASize);
 end;
 
 procedure TMessagePane.FocusMemo;
+var
+  V: TPaneView;
 begin
   Collapsed := False;
-  if FTab = mtFind then FFind.FocusList
-  else if FMemos[FTab].CanFocus then FMemos[FTab].SetFocus;
-end;
-
-procedure TMessagePane.TabClick(Sender: TObject);
-begin
-  ShowTab(TMsgTab(TSpeedButton(Sender).Tag));
+  V := FStrip.Active;
+  if V = nil then Exit;
+  if V = FViews[mtFind] then FFind.FocusList
+  else if (V.Content <> nil) and V.Content.CanFocus then V.Content.SetFocus;
 end;
 
 procedure TMessagePane.ToggleClick(Sender: TObject);
@@ -466,8 +466,19 @@ begin
 end;
 
 procedure TMessagePane.ClearClick(Sender: TObject);
+var
+  V: TPaneView;
+  T: TMsgTab;
 begin
-  Clear(FTab);
+  V := FStrip.Active;
+  if V = nil then Exit;
+  if BuiltinTab(V, T) then Clear(T)
+  else if V.Content is TTextContent then
+  begin
+    TTextContent(V.Content).Lines.Clear;
+    V.Unseen := 0;
+    FStrip.Changed;
+  end;
 end;
 
 procedure TMessagePane.MemoKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -488,7 +499,8 @@ begin
   end;
 end;
 
-{ "open 160 errors" or "collapsed 160 messages" }
+{ "open 160 errors closed=find,docker active=errors" or "collapsed 160
+  messages" (the third word, the current tab, from before active=) }
 procedure TMessagePane.LoadState;
 var
   S: string;
@@ -514,7 +526,12 @@ begin
       if FOpenHeight < MinHeight then FOpenHeight := DefaultHeight;
     end;
     if (W.Count >= 3) and MsgTabFromName(W[2], T) then Tab := T;
+    LoadViewWords(W);
     Collapsed := not ((W.Count >= 1) and (W[0] = 'open'));
+    // (a pane that was collapsed already: the strip only)
+    FStrip.ContentShown := not FCollapsed;
+    if FCollapsed then SetBottomHeight(FStrip.Height);
+    UpdateActions;
   finally
     FLoading := False;
     W.Free;
@@ -525,11 +542,12 @@ procedure TMessagePane.SaveState;
 var
   S: string;
 begin
+  if FLoading then Exit;
   if FCollapsed then S := 'collapsed' else S := 'open';
   try
     ForceDirectories(ConfigDir);
     WriteFileText(ConfigDir + 'messagepane',
-      S + ' ' + IntToStr(FOpenHeight) + ' ' + MsgTabNames[FTab]);
+      S + ' ' + IntToStr(FOpenHeight) + ' ' + MsgTabNames[Tab] + ViewWords);
   except
   end;
 end;

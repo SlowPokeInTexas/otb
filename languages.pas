@@ -88,6 +88,9 @@ function LanguageAt(I: Integer): TLanguage;
 { the language of a file: the best matching glob, else a first-line match;
   nil for none }
 function DetectLanguage(const FileName, FirstLine: string): TLanguage;
+{ how well a glob fits a file's base name: an exact name beats any pattern,
+  then the more literal characters the better; -1 when it does not match }
+function GlobScore(const Base, Glob: string): Integer;
 
 var
   { called after the registry changed (not while a batch is open) }

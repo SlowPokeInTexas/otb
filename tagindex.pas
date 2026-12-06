@@ -81,6 +81,8 @@ function LoadTagIndex(const FileName: string): ITagIndex;
 function TagSourceKey(const FileName: string): string;
 { the index of ctags' output, its file names relative to Dir }
 function ParseTagsFile(const FileName, Dir: string): ITagIndex;
+{ E as a line of a tags file, as ctags writes it (no line break) }
+function TagFileLine(const E: TTagEntry): string;
 { an index of Entries (made some other way than ctags: tree-sitter), as if
   ctags had written them; their file names are absolute. It has FileName
   even when Entries is empty, so it stands in for that file's stored tags. }

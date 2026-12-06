@@ -1,9 +1,12 @@
 unit projpane;
 
-{ The project pane: a tree of the directory otb was started in (the
-  project), docked to the left of all editing windows. It collapses to a
-  thin strip with a button that opens it again; the state and width are kept
-  in ConfigDir/projectpane.
+{ The side pane, docked to the left of all editing windows, with a view per
+  tab (viewtabs.pas): Project, a tree of the directory otb was started in
+  (with the outline of the current file under it), and the views scripts
+  and plugins add (view.define with pane = "left"). Every tab can be closed and
+  opened again, as in the message pane. It collapses to a thin strip with a
+  button that opens it again; the state, width, current tab and closed tabs
+  are kept in ConfigDir/projectpane.
 
   Directories are read when they are first expanded (and again on each
   expansion, so new files show up). Hidden entries (".name") are left out.
@@ -12,7 +15,7 @@ unit projpane;
 
   The outline of the current file (outline.pas) sits under the tree.
 
-  Commands: view_project (open / collapse), project_pane_focus,
+  Commands: view_project (open on Project / collapse), project_pane_focus,
   project_pane_refresh, project_open_file (used by the pane). }
 
 {$mode objfpc}{$H+}
@@ -21,17 +24,16 @@ interface
 
 uses
   Classes, SysUtils, Controls, ExtCtrls, ComCtrls, StdCtrls, Buttons, Graphics,
-  LCLType, LazFileUtils, FileUtil, Math;
+  LCLType, LazFileUtils, FileUtil, Math, viewtabs;
 
 type
-  TProjectPane = class(TPanel)
+  TProjectPane = class(TViewPane)
   private
-    FHeader: TPanel;
-    FTitle: TLabel;
-    FBtnCollapse: TSpeedButton;
-    FBtnRefresh: TSpeedButton;
+    FPage: TPanel;           // the Project view: the tree, the outline under it
+    FProjectView: TPaneView;
+    FActRefresh, FActCollapse: Integer;
     FTree: TTreeView;
-    FStrip: TPanel;          // shown when collapsed
+    FBar: TPanel;            // shown when collapsed
     FBtnExpand: TSpeedButton;
     FSplitter: TSplitter;
     FRoot: string;
@@ -41,6 +43,7 @@ type
     procedure SetOpenWidth(AValue: Integer);
     procedure SetShowHidden(AValue: Boolean);
     function FindNode(const Path: string; Expand: Boolean): TTreeNode;
+    procedure ProjectShown(V: TPaneView; AShown: Boolean);
     procedure BtnCollapseClick(Sender: TObject);
     procedure BtnExpandClick(Sender: TObject);
     procedure BtnRefreshClick(Sender: TObject);
@@ -52,6 +55,9 @@ type
     function NodePath(N: TTreeNode): string;
     procedure OpenNode(N: TTreeNode);
     procedure SetCollapsed(AValue: Boolean);
+  protected
+    function GetPaneCollapsed: Boolean; override;
+    procedure SetPaneCollapsed(AValue: Boolean); override;
   public
     constructor CreatePane(AOwner: TComponent; AParent: TWinControl);
     procedure SetRoot(const Dir: string);
@@ -62,7 +68,9 @@ type
     { the file tree's and the outline's font; '' / 0 for the default }
     procedure SetTreeFont(const AName: string; ASize: Integer);
     procedure LoadState;
-    procedure SaveState;
+    procedure SaveState; override;
+    { opens the pane on the Project view (its tab again if it was closed) }
+    procedure ShowProject;
     { the entries of Dir as the pane lists them: directories first (Objects
       <> nil), then files }
     procedure ListDir(const Dir: string; List: TStrings);
@@ -77,6 +85,7 @@ type
     property ShowHidden: Boolean read FShowHidden write SetShowHidden;
     property Root: string read FRoot;
     property Tree: TTreeView read FTree;
+    property ProjectView: TPaneView read FProjectView;
   end;
 
 var
@@ -87,7 +96,7 @@ var
 implementation
 
 uses
-  main, commands, cmdbrief, cmdextra, edcore, buffers, outline;
+  Forms, main, commands, cmdbrief, cmdextra, edcore, buffers, outline;
 
 const
   StripWidth = 22;
@@ -106,43 +115,16 @@ begin
   Align := alLeft;
   Parent := AParent;
 
-  FHeader := TPanel.Create(Self);
-  FHeader.Parent := Self;
-  FHeader.Align := alTop;
-  FHeader.Height := 24;
-  FHeader.BevelOuter := bvNone;
-  FHeader.Caption := '';
+  FStrip.Parent := Self;
+  FActRefresh := FStrip.AddAction(#$E2#$9F#$B3, 'Refresh: read the directory (or this view) again', @BtnRefreshClick);  // ⟳
+  FActCollapse := FStrip.AddAction(#$C2#$AB, 'Collapse the side pane', @BtnCollapseClick);    // «
 
-  FBtnCollapse := TSpeedButton.Create(Self);
-  FBtnCollapse.Parent := FHeader;
-  FBtnCollapse.Align := alRight;
-  FBtnCollapse.Width := 24;
-  FBtnCollapse.Flat := True;
-  FBtnCollapse.Caption := #$C2#$AB;          // «
-  FBtnCollapse.Hint := 'Collapse the project pane';
-  FBtnCollapse.ShowHint := True;
-  FBtnCollapse.OnClick := @BtnCollapseClick;
-
-  FBtnRefresh := TSpeedButton.Create(Self);
-  FBtnRefresh.Parent := FHeader;
-  FBtnRefresh.Align := alRight;
-  FBtnRefresh.Width := 24;
-  FBtnRefresh.Flat := True;
-  FBtnRefresh.Caption := #$E2#$9F#$B3;       // ⟳
-  FBtnRefresh.Hint := 'Read the directory again';
-  FBtnRefresh.ShowHint := True;
-  FBtnRefresh.OnClick := @BtnRefreshClick;
-
-  FTitle := TLabel.Create(Self);
-  FTitle.Parent := FHeader;
-  FTitle.Align := alClient;
-  FTitle.Layout := tlCenter;
-  FTitle.BorderSpacing.Left := 6;
-  FTitle.Font.Style := [fsBold];
-  FTitle.Caption := 'Project';
+  FPage := TPanel.Create(Self);
+  FPage.BevelOuter := bvNone;
+  FPage.Caption := '';
 
   FTree := TTreeView.Create(Self);
-  FTree.Parent := Self;
+  FTree.Parent := FPage;
   FTree.Align := alClient;
   FTree.ReadOnly := True;
   FTree.RowSelect := True;
@@ -155,19 +137,27 @@ begin
   FTree.OnDblClick := @TreeDblClick;
   FTree.OnKeyDown := @TreeKeyDown;
 
-  FStrip := TPanel.Create(Self);
-  FStrip.Parent := Self;
-  FStrip.Align := alClient;
-  FStrip.BevelOuter := bvNone;
-  FStrip.Caption := '';
-  FStrip.Visible := False;
+  // the outline of the current file, under the file tree
+  OutlineView := TOutlineView.CreateView(AOwner, FPage);
+
+  FProjectView := TPaneView.Create('project', 'Project', vkBuiltin);
+  FProjectView.Content := FPage;
+  FProjectView.OnShown := @ProjectShown;
+  FStrip.AddView(FProjectView);
+
+  FBar := TPanel.Create(Self);
+  FBar.Parent := Self;
+  FBar.Align := alClient;
+  FBar.BevelOuter := bvNone;
+  FBar.Caption := '';
+  FBar.Visible := False;
   FBtnExpand := TSpeedButton.Create(Self);
-  FBtnExpand.Parent := FStrip;
+  FBtnExpand.Parent := FBar;
   FBtnExpand.Align := alTop;
   FBtnExpand.Height := 24;
   FBtnExpand.Flat := True;
   FBtnExpand.Caption := #$C2#$BB;            // »
-  FBtnExpand.Hint := 'Show the project pane';
+  FBtnExpand.Hint := 'Show the side pane';
   FBtnExpand.ShowHint := True;
   FBtnExpand.OnClick := @BtnExpandClick;
 
@@ -180,18 +170,39 @@ begin
   FSplitter.ResizeStyle := rsUpdate;
   FSplitter.OnMoved := @SplitterMoved;
 
-  // the outline of the current file, under the file tree
-  OutlineView := TOutlineView.CreateView(AOwner, Self);
+  FStrip.ContentShown := True;
+  ViewPanes[vhLeft] := Self;
+end;
+
+procedure TProjectPane.ProjectShown(V: TPaneView; AShown: Boolean);
+begin
+  // the outline works only while it can be seen
+  if OutlineView <> nil then OutlineView.PaneShown(AShown);
+end;
+
+function TProjectPane.GetPaneCollapsed: Boolean;
+begin
+  Result := FCollapsed;
+end;
+
+procedure TProjectPane.SetPaneCollapsed(AValue: Boolean);
+begin
+  Collapsed := AValue;
+end;
+
+procedure TProjectPane.ShowProject;
+begin
+  ShowView(FProjectView, False);
 end;
 
 procedure TProjectPane.SetRoot(const Dir: string);
 begin
   FRoot := ExcludeTrailingPathDelimiter(ExpandFileName(Dir));
   if FRoot = '' then FRoot := PathDelim;
-  FTitle.Caption := ExtractFileName(FRoot);
-  if FTitle.Caption = '' then FTitle.Caption := FRoot;
-  FTitle.Hint := FRoot;
-  FTitle.ShowHint := True;
+  FProjectView.Title := ExtractFileName(FRoot);
+  if FProjectView.Title = '' then FProjectView.Title := FRoot;
+  FProjectView.Hint := 'Project: ' + FRoot;
+  FStrip.Changed;
   Refresh;
 end;
 
@@ -429,7 +440,7 @@ end;
 
 procedure TProjectPane.FocusTree;
 begin
-  Collapsed := False;
+  ShowProject;
   if FTree.CanFocus then FTree.SetFocus;
   if (FTree.Selected = nil) and (FTree.Items.Count > 0) then
     FTree.Selected := FTree.Items.GetFirstNode;
@@ -442,23 +453,21 @@ begin
   if FCollapsed then
   begin
     if Width > StripWidth then FOpenWidth := Width;
-    FHeader.Visible := False;
-    FTree.Visible := False;
-    FStrip.Visible := True;
+    if ContainsControl(Screen.ActiveControl) then MainForm.FocusActive;
+    FStrip.ContentShown := False;
+    FStrip.Visible := False;
+    FBar.Visible := True;
     Width := StripWidth;
     FSplitter.Visible := False;
-    if OutlineView <> nil then OutlineView.PaneShown(False);
-    if FTree.Focused then MainForm.FocusActive;
   end
   else
   begin
-    FStrip.Visible := False;
-    FHeader.Visible := True;
-    FTree.Visible := True;
+    FBar.Visible := False;
+    FStrip.Visible := True;
     Width := FOpenWidth;
     FSplitter.Visible := True;
     FSplitter.Left := Left + Width + 1;
-    if OutlineView <> nil then OutlineView.PaneShown(True);
+    FStrip.ContentShown := True;
   end;
   SaveState;
 end;
@@ -476,8 +485,12 @@ begin
 end;
 
 procedure TProjectPane.BtnRefreshClick(Sender: TObject);
+var
+  V: TPaneView;
 begin
-  Refresh;
+  V := FStrip.Active;
+  if (V = nil) or (V = FProjectView) then Refresh
+  else if Assigned(OnScriptViewEvent) then OnScriptViewEvent(V, 'refresh', '', 0, nil);
 end;
 
 procedure TProjectPane.SplitterMoved(Sender: TObject);
@@ -489,11 +502,11 @@ begin
   end;
 end;
 
-{ "open 220" or "collapsed 220" }
+{ "open 220 closed=docker active=project" or "collapsed 220" }
 procedure TProjectPane.LoadState;
 var
   S: string;
-  P: Integer;
+  W: TStringList;
 begin
   S := '';
   if FileExists(ConfigDir + 'projectpane') then
@@ -502,15 +515,22 @@ begin
   except
     S := '';
   end;
-  P := Pos(' ', S);
-  if P > 0 then
-  begin
-    FOpenWidth := StrToIntDef(Copy(S, P + 1, MaxInt), DefaultWidth);
-    if FOpenWidth < 60 then FOpenWidth := DefaultWidth;
-    S := Copy(S, 1, P - 1);
+  W := TStringList.Create;
+  try
+    W.Delimiter := ' ';
+    W.StrictDelimiter := True;
+    W.DelimitedText := S;
+    if W.Count >= 2 then
+    begin
+      FOpenWidth := StrToIntDef(W[1], DefaultWidth);
+      if FOpenWidth < 60 then FOpenWidth := DefaultWidth;
+    end;
+    LoadViewWords(W);
+    // no saved state yet (a first start): collapsed
+    if W.Count = 0 then S := 'collapsed' else S := W[0];
+  finally
+    W.Free;
   end;
-  // no saved state yet (a first start): collapsed
-  if S = '' then S := 'collapsed';
   if not FCollapsed then Width := FOpenWidth;
   FCollapsed := not (S = 'collapsed');   // force SetCollapsed to act
   SetCollapsed(S = 'collapsed');
@@ -523,7 +543,7 @@ begin
   if FCollapsed then S := 'collapsed' else S := 'open';
   try
     ForceDirectories(ConfigDir);
-    WriteFileText(ConfigDir + 'projectpane', S + ' ' + IntToStr(FOpenWidth));
+    WriteFileText(ConfigDir + 'projectpane', S + ' ' + IntToStr(FOpenWidth) + ViewWords);
   except
   end;
 end;
@@ -533,7 +553,11 @@ end;
 procedure CmdViewProject;
 begin
   if ProjectPane = nil then Exit;
-  ProjectPane.Collapsed := not ProjectPane.Collapsed;
+  // open on Project; collapse when Project is what it shows
+  if ProjectPane.Collapsed or (ProjectPane.Strip.Active <> ProjectPane.ProjectView) then
+    ProjectPane.ShowProject
+  else
+    ProjectPane.Collapsed := True;
   if ProjectPane.Collapsed then Msg('Project pane collapsed.')
   else
   begin
@@ -546,7 +570,7 @@ end;
 procedure CmdProjectPaneFocus;
 begin
   if ProjectPane = nil then Exit;
-  ProjectPane.Collapsed := False;
+  ProjectPane.ShowProject;
   if MainForm.ActiveFrame.Buffer.FileName <> '' then
     ProjectPane.Reveal(MainForm.ActiveFrame.Buffer.FileName);
   ProjectPane.FocusTree;

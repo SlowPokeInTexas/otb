@@ -32,7 +32,7 @@ uses
   Classes, SysUtils, Math, Graphics, Dialogs, Clipbrd, StrUtils, LazFileUtils,
   SynEdit, SynEditTypes, SynEditKeyCmds, SynEditHighlighter, Menus, lua54, main, editorframe, buffers,
   winlayout, mdiwin, keynames, largefile, menubar, edcore, commands, cmdbrief, cmdextra, cmdtools,
-  keymaps, folding, cmdfold, context, languages, syntax, projpane, gutter, msgpane, outline, treesitter, appearance, lsp, bookmarks, filewatch, openfiles, tagindex, taggen, calcdlg, about, diagnostics, options, settings, tagfirst, tagfresh
+  keymaps, folding, cmdfold, context, languages, syntax, projpane, gutter, msgpane, outline, treesitter, appearance, lsp, bookmarks, filewatch, openfiles, tagindex, taggen, calcdlg, about, diagnostics, options, settings, tagfirst, tagfresh, viewtabs, viewcmds, Forms, ComCtrls
   {$IF laz_fullversion >= 4990000}, LazEditTextAttributes{$ENDIF};
 
 type
@@ -3600,11 +3600,22 @@ begin
   Result := 1;
 end;
 
-{ messages.tab([name]) -> the current tab ('messages', 'errors', 'console') }
+{ messages.tab([name]) -> the current tab: 'messages', 'errors', 'console',
+  'find', or the id of a script's view; nil when every tab is closed. name
+  makes a tab current (and gives it its tab again when it was closed). }
 function messages_tab(L: Plua_State): Integer;
+var
+  V: TPaneView;
 begin
-  if (ArgCount(L) >= 1) and not ArgIsNil(L, 1) then MPane.Tab := TabArg(L, 1);
-  PushStr(L, MsgTabNames[MPane.Tab]);
+  if (ArgCount(L) >= 1) and not ArgIsNil(L, 1) then
+  begin
+    V := MPane.Strip.Find(ArgStr(L, 1));
+    if V = nil then
+      raise Exception.CreateFmt('unknown tab "%s" (messages, errors, console, find or a view''s id)',
+        [ArgStr(L, 1)]);
+    MPane.Strip.Active := V;
+  end;
+  if MPane.Strip.Active = nil then lua_pushnil(L) else PushStr(L, MPane.Strip.Active.Id);
   Result := 1;
 end;
 
@@ -3658,6 +3669,648 @@ function messages_focus(L: Plua_State): Integer;
 begin
   MPane.FocusMemo;
   Result := 0;
+end;
+
+{ ---- view.* (the panes' views: tabs of the message pane and the side pane) ---- }
+
+const
+  ViewKindNames: array[TViewKind] of string = ('builtin', 'text', 'tree');
+
+{ the view named by argument I }
+function PaneViewArg(L: Plua_State; I: Integer): TPaneView;
+var
+  Id: string;
+begin
+  Id := ArgStr(L, I);
+  Result := FindView(Id);
+  if Result = nil then raise Exception.CreateFmt('no view "%s"', [Id]);
+end;
+
+function PaneOf(V: TPaneView): TViewPane;
+begin
+  Result := ViewPanes[HostOf(V)];
+  if Result = nil then raise Exception.Create('no pane');
+end;
+
+function HostArg(L: Plua_State; I: Integer; Def: TViewHost): TViewHost;
+begin
+  Result := Def;
+  if (ArgCount(L) >= I) and not ArgIsNil(L, I) and
+    not ViewHostFromName(ArgStr(L, I), Result) then
+    raise Exception.CreateFmt('unknown pane "%s" (bottom or left)', [ArgStr(L, I)]);
+end;
+
+{ an absolute stack index }
+function AbsIdx(L: Plua_State; I: Integer): Integer;
+begin
+  if (I < 0) and (I > LUA_REGISTRYINDEX) then Result := lua_gettop(L) + I + 1 else Result := I;
+end;
+
+(* the items of the table at Idx as children of Parent (nil: top level):
+   each a string, or {text=, id=, hint=, children={...}, lazy=, expanded=} *)
+procedure FillItems(L: Plua_State; Idx: Integer; T: TTreeContent; Parent: TTreeNode);
+var
+  I, N: Integer;
+  Txt, Id, H: string;
+  Node: TTreeNode;
+  Lazy, Exp: Boolean;
+begin
+  Idx := AbsIdx(L, Idx);
+  N := lua_rawlen(L, Idx);
+  for I := 1 to N do
+  begin
+    case lua_rawgeti(L, Idx, I) of
+      LUA_TSTRING:
+        begin
+          Txt := lua_tostring(L, -1);
+          T.AddItem(Parent, Txt, Txt, '', False);
+        end;
+      LUA_TTABLE:
+        begin
+          Txt := TableStr(L, -1, 'text', '');
+          Id := TableStr(L, -1, 'id', Txt);
+          H := TableStr(L, -1, 'hint', '');
+          Lazy := TableBool(L, -1, 'lazy', False);
+          Exp := TableBool(L, -1, 'expanded', False);
+          Node := T.AddItem(Parent, Txt, Id, H, Lazy);
+          if lua_getfield(L, -1, 'children') = LUA_TTABLE then FillItems(L, -1, T, Node);
+          lua_pop(L, 1);
+          if Exp and not Lazy then Node.Expanded := True;
+        end;
+    end;
+    lua_pop(L, 1);
+  end;
+end;
+
+{ lines of a text view: from the table at Idx }
+procedure TableLines(L: Plua_State; Idx: Integer; Lines: TStrings);
+var
+  I, N: Integer;
+begin
+  Idx := AbsIdx(L, Idx);
+  N := lua_rawlen(L, Idx);
+  Lines.BeginUpdate;
+  try
+    Lines.Clear;
+    for I := 1 to N do
+    begin
+      lua_rawgeti(L, Idx, I);
+      Lines.Add(lua_tostring(L, -1));
+      lua_pop(L, 1);
+    end;
+  finally
+    Lines.EndUpdate;
+  end;
+end;
+
+procedure PushLines(L: Plua_State; Lines: TStrings);
+var
+  I: Integer;
+begin
+  lua_createtable(L, Lines.Count, 0);
+  for I := 0 to Lines.Count - 1 do
+  begin
+    PushStr(L, Lines[I]);
+    lua_rawseti(L, -2, I + 1);
+  end;
+end;
+
+{ the script's callbacks of a view (view.define's table): runs one }
+procedure ScriptViewEvent(V: TPaneView; const Event, Item: string; Line: Integer; Node: TTreeNode);
+var
+  L: Plua_State;
+  Top, NArgs: Integer;
+  Ok: Boolean;
+  Err: string;
+begin
+  if (MainForm = nil) or (MainForm.Lua = nil) or (MainForm.Lua.L = nil) then Exit;
+  L := MainForm.Lua.L;
+  Top := lua_gettop(L);
+  try
+    if lua_getfield(L, LUA_REGISTRYINDEX, 'otb_views') <> LUA_TTABLE then Exit;
+    if lua_getfield(L, -1, PChar(V.Id)) <> LUA_TTABLE then Exit;
+    if Event = 'menu' then
+    begin
+      // menu = list of {caption, fn}: fn(item, view)
+      if lua_getfield(L, -1, 'menu') <> LUA_TTABLE then Exit;
+      if lua_rawgeti(L, -1, Line + 1) <> LUA_TTABLE then Exit;
+      if lua_rawgeti(L, -1, 2) <> LUA_TFUNCTION then Exit;
+      PushStr(L, Item);
+      PushStr(L, V.Id);
+      NArgs := 2;
+    end
+    else
+    begin
+      if lua_getfield(L, -1, PChar('on_' + Event)) <> LUA_TFUNCTION then Exit;
+      if Event = 'activate' then
+      begin
+        // text: (line, text, view); tree: (item, text, view)
+        if V.Kind = vkText then
+        begin
+          PushInt(L, Line);
+          PushStr(L, Item);
+        end
+        else
+        begin
+          PushStr(L, Item);
+          if Node <> nil then PushStr(L, Node.Text) else PushStr(L, '');
+        end;
+        PushStr(L, V.Id);
+        NArgs := 3;
+      end
+      else if Event = 'expand' then
+      begin
+        PushStr(L, Item);
+        PushStr(L, V.Id);
+        NArgs := 2;
+      end
+      else
+      begin
+        PushStr(L, V.Id);
+        NArgs := 1;
+      end;
+    end;
+    if Event = 'expand' then
+    begin
+      // on_expand(item, view) returns the item's children
+      Ok := MainForm.Lua.CallTopN(NArgs, 1, Err);
+      if Ok and (lua_type(L, -1) = LUA_TTABLE) and (V.Content is TTreeContent) then
+        FillItems(L, -1, TTreeContent(V.Content), Node);
+    end
+    else
+      Ok := MainForm.Lua.CallTop(NArgs, Err);
+    if not Ok then MainForm.ReportError(Err);
+  finally
+    lua_settop(L, Top);
+  end;
+end;
+
+(* view.define{id=, title=, pane="bottom"|"left", kind="text"|"tree", hint=,
+   closable=true, open=true, owner=, lines={...}, items={...}, menu={{caption,
+   fn}, ...}, on_activate=, on_expand=, on_refresh=, on_open=, on_close=}
+   -> id. Defining an id again replaces that view. *)
+function view_define(L: Plua_State): Integer;
+var
+  Id, K: string;
+  H: TViewHost;
+  V, Old: TPaneView;
+  I, N: Integer;
+  Pn: TViewPane;
+  WasOpen: Boolean;
+begin
+  if lua_type(L, 1) <> LUA_TTABLE then raise Exception.Create('view.define: a table expected');
+  Id := Trim(TableStr(L, 1, 'id', ''));
+  if Id = '' then raise Exception.Create('view.define: id missing');
+  if (Pos(',', Id) > 0) or (Pos(' ', Id) > 0) or (Pos('=', Id) > 0) then
+    raise Exception.CreateFmt('view.define: bad id "%s" (no spaces, commas or =)', [Id]);
+  if not ViewHostFromName(TableStr(L, 1, 'pane', 'bottom'), H) then
+    raise Exception.CreateFmt('view.define: unknown pane "%s" (bottom or left)',
+      [TableStr(L, 1, 'pane', '')]);
+  Pn := ViewPanes[H];
+  if Pn = nil then raise Exception.Create('no pane');
+  K := TableStr(L, 1, 'kind', 'text');
+  Old := FindView(Id);
+  WasOpen := True;
+  if Old <> nil then
+  begin
+    if not Old.Script then raise Exception.CreateFmt('view.define: "%s" is a built-in view', [Id]);
+    WasOpen := Old.Open;
+    PaneOf(Old).DropView(Old);
+  end;
+  if K = 'tree' then V := TPaneView.Create(Id, TableStr(L, 1, 'title', Id), vkTree)
+  else if K = 'text' then V := TPaneView.Create(Id, TableStr(L, 1, 'title', Id), vkText)
+  else raise Exception.CreateFmt('view.define: unknown kind "%s" (text or tree)', [K]);
+  V.Hint := TableStr(L, 1, 'hint', '');
+  V.Owner := TableStr(L, 1, 'owner', '');
+  V.Closable := TableBool(L, 1, 'closable', True);
+  V.Open := WasOpen and TableBool(L, 1, 'open', True);
+  if lua_getfield(L, 1, 'menu') = LUA_TTABLE then
+  begin
+    N := lua_rawlen(L, -1);
+    for I := 1 to N do
+    begin
+      if lua_rawgeti(L, -1, I) = LUA_TTABLE then
+      begin
+        lua_rawgeti(L, -1, 1);
+        V.MenuCaptions.Add(lua_tostring(L, -1));
+        lua_pop(L, 1);
+      end;
+      lua_pop(L, 1);
+    end;
+  end;
+  lua_pop(L, 1);
+  if V.Kind = vkTree then V.Content := TTreeContent.CreateFor(Pn, V)
+  else
+  begin
+    V.Content := TTextContent.CreateFor(Pn, V);
+    if MessagePane <> nil then
+    begin
+      V.Content.Font.Name := MessagePane.ViewOf(mtMessages).Content.Font.Name;
+      V.Content.Font.Size := MessagePane.ViewOf(mtMessages).Content.Font.Size;
+    end;
+  end;
+  // the callbacks: the table itself, by id
+  if lua_getfield(L, LUA_REGISTRYINDEX, 'otb_views') <> LUA_TTABLE then
+  begin
+    lua_pop(L, 1);
+    lua_newtable(L);
+    lua_pushvalue(L, -1);
+    lua_setfield(L, LUA_REGISTRYINDEX, 'otb_views');
+  end;
+  lua_pushvalue(L, 1);
+  lua_setfield(L, -2, PChar(Id));
+  lua_pop(L, 1);
+  Pn.AddScriptView(V);
+  // (getfield first: it always pushes, and the pop must match it)
+  if (lua_getfield(L, 1, 'lines') = LUA_TTABLE) and (V.Kind = vkText) then
+    TableLines(L, -1, TTextContent(V.Content).Lines);
+  lua_pop(L, 1);
+  if (lua_getfield(L, 1, 'items') = LUA_TTABLE) and (V.Kind = vkTree) then
+    FillItems(L, -1, TTreeContent(V.Content), nil);
+  lua_pop(L, 1);
+  PushStr(L, Id);
+  Result := 1;
+end;
+
+{ view.remove(id): a script's view goes (built-in ones can only be closed) }
+function view_remove(L: Plua_State): Integer;
+var
+  V: TPaneView;
+  Id: string;
+begin
+  V := PaneViewArg(L, 1);
+  if not V.Script then raise Exception.CreateFmt('"%s" is a built-in view: close it instead', [V.Id]);
+  Id := V.Id;
+  PaneOf(V).DropView(V);
+  if lua_getfield(L, LUA_REGISTRYINDEX, 'otb_views') = LUA_TTABLE then
+  begin
+    lua_pushnil(L);
+    lua_setfield(L, -2, PChar(Id));
+  end;
+  lua_pop(L, 1);
+  Result := 0;
+end;
+
+{ view.open(id[, focus]): its pane opens on it (its tab comes back) }
+function view_open(L: Plua_State): Integer;
+var
+  V: TPaneView;
+  F: Boolean;
+begin
+  V := PaneViewArg(L, 1);
+  F := (ArgCount(L) >= 2) and not ArgIsNil(L, 2) and ArgBool(L, 2);
+  if F and (V = MessagePane.ViewOf(mtFind)) then
+  begin
+    MessagePane.ShowView(V, False);
+    MessagePane.FocusMemo;
+  end
+  else if F and (V = ProjectPane.ProjectView) then
+    ProjectPane.FocusTree
+  else
+    PaneOf(V).ShowView(V, F);
+  Result := 0;
+end;
+
+{ view.close(id): its tab goes (view.open brings it back) }
+function view_close(L: Plua_State): Integer;
+var
+  V: TPaneView;
+begin
+  V := PaneViewArg(L, 1);
+  if not V.Closable then raise Exception.CreateFmt('view "%s" cannot be closed', [V.Id]);
+  if PaneOf(V).ContainsControl(Screen.ActiveControl) and (PaneOf(V).Strip.Active = V) then
+    MainForm.FocusActive;
+  PaneOf(V).CloseView(V);
+  Result := 0;
+end;
+
+{ view.toggle(id) -> shown: closes it when it is what its open pane shows,
+  else opens it }
+function view_toggle(L: Plua_State): Integer;
+var
+  V: TPaneView;
+begin
+  V := PaneViewArg(L, 1);
+  if V.Shown and V.Closable then PaneOf(V).CloseView(V)
+  else PaneOf(V).ShowView(V, False);
+  PushBool(L, V.Shown);
+  Result := 1;
+end;
+
+{ view.is_open(id) -> has a tab, is shown (the current tab of an open pane) }
+function view_is_open(L: Plua_State): Integer;
+var
+  V: TPaneView;
+begin
+  V := PaneViewArg(L, 1);
+  PushBool(L, V.Open);
+  PushBool(L, V.Shown);
+  Result := 2;
+end;
+
+(* view.list([pane]) -> { {id, title, pane, kind, open, shown, current,
+   closable, owner}, ... } in tab order *)
+function view_list(L: Plua_State): Integer;
+var
+  H, H0, H1: TViewHost;
+  I, N: Integer;
+  V: TPaneView;
+begin
+  if (ArgCount(L) >= 1) and not ArgIsNil(L, 1) then
+  begin
+    H0 := HostArg(L, 1, vhBottom);
+    H1 := H0;
+  end
+  else
+  begin
+    H0 := Low(TViewHost);
+    H1 := High(TViewHost);
+  end;
+  lua_createtable(L, 0, 0);
+  N := 0;
+  for H := H0 to H1 do
+    if ViewPanes[H] <> nil then
+      for I := 0 to ViewPanes[H].Strip.Count - 1 do
+      begin
+        V := ViewPanes[H].Strip.View(I);
+        lua_createtable(L, 0, 9);
+        PushStr(L, V.Id); lua_setfield(L, -2, 'id');
+        PushStr(L, V.Title); lua_setfield(L, -2, 'title');
+        PushStr(L, ViewHostName(H)); lua_setfield(L, -2, 'pane');
+        PushStr(L, ViewKindNames[V.Kind]); lua_setfield(L, -2, 'kind');
+        PushBool(L, V.Open); lua_setfield(L, -2, 'open');
+        PushBool(L, V.Shown); lua_setfield(L, -2, 'shown');
+        PushBool(L, V = ViewPanes[H].Strip.Active); lua_setfield(L, -2, 'current');
+        PushBool(L, V.Closable); lua_setfield(L, -2, 'closable');
+        PushStr(L, V.Owner); lua_setfield(L, -2, 'owner');
+        Inc(N);
+        lua_rawseti(L, -2, N);
+      end;
+  Result := 1;
+end;
+
+{ view.current([pane]) -> the id of a pane's current tab (default bottom), or nil }
+function view_current(L: Plua_State): Integer;
+var
+  H: TViewHost;
+begin
+  H := HostArg(L, 1, vhBottom);
+  if (ViewPanes[H] = nil) or (ViewPanes[H].Strip.Active = nil) then lua_pushnil(L)
+  else PushStr(L, ViewPanes[H].Strip.Active.Id);
+  Result := 1;
+end;
+
+{ view.pane(pane[, open]) -> open: a pane open (true) or collapsed (false) }
+function view_pane(L: Plua_State): Integer;
+var
+  H: TViewHost;
+begin
+  H := HostArg(L, 1, vhBottom);
+  if ViewPanes[H] = nil then raise Exception.Create('no pane');
+  if (ArgCount(L) >= 2) and not ArgIsNil(L, 2) then
+    ViewPanes[H].PaneCollapsed := not ArgBool(L, 2);
+  PushBool(L, not ViewPanes[H].PaneCollapsed);
+  Result := 1;
+end;
+
+{ view.title(id[, title]) -> its title }
+function view_title(L: Plua_State): Integer;
+var
+  V: TPaneView;
+begin
+  V := PaneViewArg(L, 1);
+  if (ArgCount(L) >= 2) and not ArgIsNil(L, 2) then
+  begin
+    V.Title := ArgStr(L, 2);
+    V.Pane.Changed;
+  end;
+  PushStr(L, V.Title);
+  Result := 1;
+end;
+
+function BuiltinMsgTab(V: TPaneView; out T: TMsgTab): Boolean;
+begin
+  Result := (MessagePane <> nil) and MessagePane.BuiltinTab(V, T);
+end;
+
+{ view.append(id, text): lines at the end of a text view (or of messages,
+  errors, console: as messages.add) }
+function view_append(L: Plua_State): Integer;
+var
+  V: TPaneView;
+  T: TMsgTab;
+  M: TTextContent;
+  S: TStringList;
+  I: Integer;
+begin
+  V := PaneViewArg(L, 1);
+  if BuiltinMsgTab(V, T) then
+  begin
+    if T = mtFind then raise Exception.Create('the find view holds File Find''s results only');
+    MessagePane.Add(T, OptStr(L, 2, ''), T <> mtConsole);
+    Exit(0);
+  end;
+  if not (V.Content is TTextContent) then
+    raise Exception.CreateFmt('view "%s" is not a text view', [V.Id]);
+  M := TTextContent(V.Content);
+  S := TStringList.Create;
+  try
+    S.Text := OptStr(L, 2, '');
+    if S.Count = 0 then S.Add('');
+    M.Lines.BeginUpdate;
+    try
+      for I := 0 to S.Count - 1 do M.Lines.Add(S[I]);
+      while M.Lines.Count > MaxPaneLines do M.Lines.Delete(0);
+    finally
+      M.Lines.EndUpdate;
+    end;
+  finally
+    S.Free;
+  end;
+  if V.Shown then M.CaretPos := Point(0, M.Lines.Count - 1)
+  else
+  begin
+    Inc(V.Unseen);
+    V.Pane.Changed;
+  end;
+  Result := 0;
+end;
+
+(* view.set_lines(id, {lines}): a text view's lines *)
+function view_set_lines(L: Plua_State): Integer;
+var
+  V: TPaneView;
+begin
+  V := PaneViewArg(L, 1);
+  if not (V.Content is TTextContent) then
+    raise Exception.CreateFmt('view "%s" is not a text view', [V.Id]);
+  if lua_type(L, 2) <> LUA_TTABLE then raise Exception.Create('a table of lines expected');
+  TableLines(L, 2, TTextContent(V.Content).Lines);
+  Result := 0;
+end;
+
+{ view.lines(id) -> a text view's lines (messages, errors, console: theirs;
+  find: the current search's results) }
+function view_lines(L: Plua_State): Integer;
+var
+  V: TPaneView;
+  T: TMsgTab;
+  S: TStringList;
+begin
+  V := PaneViewArg(L, 1);
+  S := TStringList.Create;
+  try
+    if BuiltinMsgTab(V, T) then MessagePane.GetLines(T, S)
+    else if V.Content is TTextContent then S.Assign(TTextContent(V.Content).Lines)
+    else raise Exception.CreateFmt('view "%s" has no lines', [V.Id]);
+    PushLines(L, S);
+  finally
+    S.Free;
+  end;
+  Result := 1;
+end;
+
+{ view.clear(id): empties a text or tree view (messages, errors, console,
+  find too) }
+function view_clear(L: Plua_State): Integer;
+var
+  V: TPaneView;
+  T: TMsgTab;
+begin
+  V := PaneViewArg(L, 1);
+  if BuiltinMsgTab(V, T) then MessagePane.Clear(T)
+  else if V.Content is TTextContent then TTextContent(V.Content).Lines.Clear
+  else if V.Content is TTreeContent then TTreeContent(V.Content).Items.Clear
+  else raise Exception.CreateFmt('view "%s" cannot be cleared', [V.Id]);
+  V.Unseen := 0;
+  V.Pane.Changed;
+  Result := 0;
+end;
+
+function TreeOf(V: TPaneView): TTreeContent;
+begin
+  if not (V.Content is TTreeContent) then
+    raise Exception.CreateFmt('view "%s" is not a tree view', [V.Id]);
+  Result := TTreeContent(V.Content);
+end;
+
+(* view.set_items(id, {items}[, item]): a tree view's items, or one item's
+   children *)
+function view_set_items(L: Plua_State): Integer;
+var
+  T: TTreeContent;
+  N: TTreeNode;
+begin
+  T := TreeOf(PaneViewArg(L, 1));
+  if lua_type(L, 2) <> LUA_TTABLE then raise Exception.Create('a table of items expected');
+  N := nil;
+  if (ArgCount(L) >= 3) and not ArgIsNil(L, 3) then
+  begin
+    N := T.FindItem(ArgStr(L, 3));
+    if N = nil then raise Exception.CreateFmt('no item "%s"', [ArgStr(L, 3)]);
+  end;
+  T.Items.BeginUpdate;
+  try
+    if N = nil then T.Items.Clear
+    else
+    begin
+      N.DeleteChildren;
+      if N.Data <> nil then TTreeItem(N.Data).Lazy := False;
+    end;
+    FillItems(L, 2, T, N);
+    if N <> nil then N.Expanded := True;
+  finally
+    T.Items.EndUpdate;
+  end;
+  Result := 0;
+end;
+
+{ view.selected(id) -> tree: the item's id and text; text: the caret's line
+  number and text; project: the selected path }
+function view_selected(L: Plua_State): Integer;
+var
+  V: TPaneView;
+  T: TTreeContent;
+  M: TTextContent;
+  N: Integer;
+begin
+  V := PaneViewArg(L, 1);
+  if V.Content is TTreeContent then
+  begin
+    T := TTreeContent(V.Content);
+    if T.Selected = nil then
+    begin
+      lua_pushnil(L);
+      Exit(1);
+    end;
+    PushStr(L, T.ItemId(T.Selected));
+    PushStr(L, T.Selected.Text);
+    Exit(2);
+  end;
+  if V.Content is TTextContent then
+  begin
+    M := TTextContent(V.Content);
+    N := M.CaretLine;
+    PushInt(L, N);
+    if (N >= 1) and (N <= M.Lines.Count) then PushStr(L, M.Lines[N - 1]) else PushStr(L, '');
+    Exit(2);
+  end;
+  if V = ProjectPane.ProjectView then
+  begin
+    PushStr(L, ProjectPane.SelectedPath);
+    Exit(1);
+  end;
+  lua_pushnil(L);
+  Result := 1;
+end;
+
+{ view.select(id, item) -> found: selects a tree view's item }
+function view_select(L: Plua_State): Integer;
+var
+  T: TTreeContent;
+  N: TTreeNode;
+begin
+  T := TreeOf(PaneViewArg(L, 1));
+  N := T.FindItem(ArgStr(L, 2));
+  if N <> nil then
+  begin
+    T.Selected := N;
+    N.MakeVisible;
+  end;
+  PushBool(L, N <> nil);
+  Result := 1;
+end;
+
+{ view.expand(id, item[, on]) -> found: expands (or collapses) an item }
+function view_expand(L: Plua_State): Integer;
+var
+  T: TTreeContent;
+  N: TTreeNode;
+begin
+  T := TreeOf(PaneViewArg(L, 1));
+  N := T.FindItem(ArgStr(L, 2));
+  if N <> nil then N.Expanded := (ArgCount(L) < 3) or ArgIsNil(L, 3) or ArgBool(L, 3);
+  PushBool(L, N <> nil);
+  Result := 1;
+end;
+
+{ win.new([file[, side]]) -> the new window's id: an MDI window, or in Brief
+  mode the active window split (side: right (default), left, up, down) }
+function win_new(L: Plua_State): Integer;
+var
+  F: TEditorFrame;
+  D: TDirection;
+  M, FN: string;
+begin
+  D := dirRight;
+  if (ArgCount(L) >= 2) and not ArgIsNil(L, 2) then D := DirArg(L, 2);
+  FN := '';
+  if (ArgCount(L) >= 1) and not ArgIsNil(L, 1) then FN := ArgStr(L, 1);
+  if FN <> '' then FN := ExpandFileName(FN);
+  F := NewEditorWindow(FN, D, M);
+  if F = nil then raise Exception.Create(M);
+  PushInt(L, F.ViewId);
+  Result := 1;
 end;
 
 { ---- project.* (the project pane) ---- }
@@ -3986,6 +4639,7 @@ end;
 
 procedure RegisterLuaApi(H: TLuaHost);
 begin
+  OnScriptViewEvent := @ScriptViewEvent;
   H.RegisterFunc('ed', 'pos', @ed_pos);
   H.RegisterFunc('ed', 'move_to', @ed_move_to);
   H.RegisterFunc('ed', 'line_count', @ed_line_count);
@@ -4164,6 +4818,25 @@ begin
   H.RegisterFunc('app', 'play', @app_play);
   H.RegisterFunc('app', 'menu_command', @app_menu_command);
   H.RegisterFunc('app', 'exit', @app_exit);
+  H.RegisterFunc('view', 'define', @view_define);
+  H.RegisterFunc('view', 'remove', @view_remove);
+  H.RegisterFunc('view', 'open', @view_open);
+  H.RegisterFunc('view', 'close', @view_close);
+  H.RegisterFunc('view', 'toggle', @view_toggle);
+  H.RegisterFunc('view', 'is_open', @view_is_open);
+  H.RegisterFunc('view', 'list', @view_list);
+  H.RegisterFunc('view', 'current', @view_current);
+  H.RegisterFunc('view', 'pane', @view_pane);
+  H.RegisterFunc('view', 'title', @view_title);
+  H.RegisterFunc('view', 'append', @view_append);
+  H.RegisterFunc('view', 'set_lines', @view_set_lines);
+  H.RegisterFunc('view', 'lines', @view_lines);
+  H.RegisterFunc('view', 'clear', @view_clear);
+  H.RegisterFunc('view', 'set_items', @view_set_items);
+  H.RegisterFunc('view', 'selected', @view_selected);
+  H.RegisterFunc('view', 'select', @view_select);
+  H.RegisterFunc('view', 'expand', @view_expand);
+  H.RegisterFunc('win', 'new', @win_new);
   H.RegisterFunc('app', 'save_context', @app_save_context);
   H.RegisterFunc('app', 'project_open', @app_project_open);
   H.RegisterFunc('app', 'open_files', @app_open_files);

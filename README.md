@@ -41,15 +41,17 @@ least to spare people the painful build process.
 | `treesitter.pas` | Tree-sitter binding (runtime loaded at run time): grammars, outline queries, syntax trees |
 | `tools/build-treesitter.sh` | Fetches and builds the tree-sitter runtime and the bundled plugins' grammars |
 | `outline.pas` | The outline: the current file's symbols under the project pane's tree (universal ctags or the language's patterns) |
-| `taggen.pas` | Generates tags: ctags jobs in a thread, one per directory at a time (a lock in its `.otb`), into `.otb/context.db`; the automatic runs |
+| `taggen.pas` | Generates tags: ctags (tree-sitter when there is no ctags) jobs in a thread, one per directory at a time (a lock in its `.otb`), into `.otb/context.db`; the automatic runs |
 | `tagindex.pas` / `tagdlg.pas` | Reads tags from `context.db` or `tags` files (index, search, finding a tag's line again after edits); the Go to Symbol dialog |
 | `tagfirst.pas` | Searches try the tags first: Find, prompted replace, File Find and File Replace start at a name's definition |
 | `bracenav.pas` | Block navigation (braces; Pascal begin..end, repeat..until) and word completion from the file |
-| `msgpane.pas` | The message pane: Messages, Errors, Console and Find tabs in a collapsible panel above the status bar |
+| `msgpane.pas` | The message pane: Messages, Errors, Console and Find views (and plugins' views) in a collapsible panel above the status bar |
+| `viewtabs.pas` | Views: the panes' tab strip (closable tabs, wrapping, right-click list), the text and tree views scripts define, the panes' shared base |
+| `viewcmds.pas` | `view_open`, `view_close`, `view_close_current`, `window_new` |
 | `findpane.pas` | The message pane's Find tab: a page per File Find, its files and matches, Open All |
 | `tagfresh.pas` | Tags that keep up with editing: changed files are tagged again from their text now; a saved file's tags go into the context database |
-| `tstags.pas` | A file's tags from tree-sitter (`treesitter.tags` rules), with the check that falls back to ctags |
-| `projpane.pas` | The project pane: the start directory's files in a collapsible tree left of the editing windows |
+| `tstags.pas` | A file's tags from tree-sitter (`treesitter.tags` rules), with the check that falls back to ctags; without ctags, every file's (TTSTagger, by the outline query when a language has no tags rules) |
+| `projpane.pas` | The side pane: the project view (the start directory's files, the outline under them) and plugins' views, left of the editing windows |
 | `oskeys.pas` | The desktop's own keyboard shortcuts (KDE, GNOME, Windows) for the Keyboard dialog and Find Key |
 | `context.pas` | Editing context: the session and per-file context in `.otb/context.db` (SQLite) |
 | `sqlite3static.pas` / `third_party/sqlite/` | SQLite, linked into otb: the amalgamation (public domain) and the calls otb uses; `tools/build-sqlite.sh` compiles it |
@@ -96,15 +98,18 @@ SQLite is built into otb (`third_party/sqlite`, public domain); no system
 SQLite library is used to run it, but building it needs a C compiler (below).
 See [BUILDING.md](BUILDING.md).
 
-**Universal Ctags** (`ctags`) is optional, but every tag feature needs it.
-otb starts and edits without it; what changes is:
+**Universal Ctags** (`ctags`) is optional, but tags are best made with it.
+otb starts and edits without it, and still makes tags: tree-sitter does it
+instead, for the languages that have a grammar (C, C++, C#, Java,
+JavaScript, TypeScript, Go, Rust, PHP, Python, Pascal, Lua, shell, make).
+What changes is:
 
-- no tags are made: **Tools > Generate Tags**, `tag_scan_*` and the automatic
-  tags (`auto_tags`) report that ctags could not be run;
-- so nothing that reads tags has any to read: Go to Symbol and the other tag
-  lookups, tags-first Find, Replace and File Find (they are plain text
-  searches), `goto_definition` without a language server, the outline's
-  symbols from other files, and the up-to-date tags of edited files;
+- files of other languages (JSON, Markdown, CSS...) get no tags;
+- fewer symbols in some languages: a language with no tags query is tagged
+  from its outline query, which leaves out what the outline does (local
+  variables, some fields); C and C++ have tags queries and lose little;
+- tagging a tree takes longer (about three times as long on the grammars'
+  own sources), and a file over 32 MB is passed by;
 - the outline still works, from tree-sitter or the language's patterns.
 
 Install it from the system's packages: `sudo dnf install ctags` (Fedora),
@@ -468,7 +473,7 @@ now; `toggle_auto_reload` or `app.option("auto_reload", false)` turns it off.
   file find and file replace (recursive, `;`-separated masks; replaced files
   are left open and unsaved), search options, global expression highlight,
   marker stack push / pop, clear bookmark (`*` clears all).
-- **Text**: layout settings, line numbers, ruler (shows the caret column and
+- **Text**: layout settings, ruler (shows the caret column and
   right margin), sort (key column and length, descending, ignore case),
   convert tabs, centre, change case, time/date, page break, reformat /
   justify / unjustify paragraph (at `right_margin`), file compare side by
@@ -920,7 +925,9 @@ return {
   or a newer `api` than otb has) is skipped and reported, and the rest
   load. Commands it registered before failing are removed.
 - **`ctx`.** `ctx.command(name, fn[, help])`, `ctx.bind(key, command)`,
-  `ctx.language(id, spec)` (as `lang.define`),
+  `ctx.language(id, spec)` (as `lang.define`), `ctx.view(spec)` (as
+  `view.define`, the plugin its owner: a tab in the message pane or the side
+  pane, see [Views](#views)),
   `ctx.menu(path, caption, command)` (`path` like `"Tools/Pascal"`; missing
   menus are made; caption `"-"` adds a separator), `ctx.log(...)`,
   `ctx.use(name)` (another plugin's exports), `ctx.name`, `ctx.dir`.
@@ -947,25 +954,34 @@ The loader itself is Lua (`pluginloader.lua`), embedded in otb as
 
 ## Project pane and gutter
 
-The **project pane** on the left of the editing windows shows the directory
-otb was started in as a tree (directories first; hidden `.names` left out).
+The **side pane** on the left of the editing windows has a tab per view
+(see [Views](#views)): the **project** tab, named after the project's
+directory, and the views plugins add. The project tab shows the directory
+otb was started in as a tree (directories first; hidden `.names` left out),
+with the outline under it.
 Double-click a file, or select it and press Enter, to open it in the active
 window; Esc goes back to the editor. `«` collapses the pane to a thin strip
 and `»` opens it again; `⟳` reads the directories again (expanding a
-directory always re-reads it). Drag its edge to resize. It starts collapsed;
-whether it is open and its width are kept in `ConfigDir/projectpane`.
+directory always re-reads it; on a plugin's tab it asks the plugin to
+refresh). Drag its edge to resize. It starts collapsed; whether it is open,
+its width, the current tab and the closed tabs are kept in
+`ConfigDir/projectpane`.
 
-View menu: **Project Pane** (`view_project`, open / collapse), **Project
+View menu: **Project Pane** (`view_project`, open on the project tab /
+collapse), **Project
 Pane Focus** (`project_pane_focus`, opens it, selects the current file and
-moves there), **Gutter** (`toggle_gutter`) and **Line Numbers**
-(`toggle_line_numbers`). There are no default keys; bind them with
+moves there). There are no default keys; bind them with
 `app.bind`, e.g. `app.bind("Ctrl+Alt+P", "project_pane_focus")`.
+
+The gutter and line numbers are set in **File > Settings > All Settings**, Editor > Gutter
+(options `gutter`, `line_numbers`, `fold_gutter`); the commands
+`toggle_gutter` and `toggle_line_numbers` are in no menu, for binding to keys.
 
 The **gutter** (off by default) adds a script marks column, a marks column,
 change bars for edited lines, a separator and the fold column to the left
 edge of every window, and the line numbers when they are on: with the
 gutter off there are none (`line_numbers` is kept for when it opens again,
-and **Line Numbers** turning them on opens the gutter). The editor's
+and turning line numbers on opens the gutter). The editor's
 context menu has **Hide Gutter** when you right-click on the gutter, and
 **Show Gutter** when the gutter is off and you right-click within 20 pixels
 of the window's left edge; elsewhere it has neither. Both run
@@ -1404,7 +1420,9 @@ of generation `meta.tags_gen`.
 
 ## Message pane
 
-A panel across the bottom, above the status bar, with three tabs. The
+A panel across the bottom, above the status bar, with a tab per view (see
+[Views](#views)): Messages, Errors, Console, Find, and the views plugins
+add. The
 **message line** is the left part of the status bar: it shows the latest
 message. A prompt typed on it (Brief's line prompts) opens a line of its own
 above the status bar while it waits, then closes. Hovering over a message (or
@@ -1422,7 +1440,10 @@ The pane collapses to its tab strip (the ▾ / ▴ button, or **View > Message
 Pane**, `view_messages`). Clicking a tab opens it. A tab that gets new lines
 while you can't see it shows how many, and unseen errors show in red.
 **Clear** empties the current tab, and Esc in the pane goes back to the
-editor. The state, height and tab are kept in `<config dir>/messagepane`.
+editor. Every tab can be closed (its `×`) and opened again (see
+[Views](#views)); a closed tab still collects lines, and the command that
+shows it (`show_errors`...) brings it back. The state, height, current tab
+and closed tabs are kept in `<config dir>/messagepane`.
 
 Commands: `view_messages`, `messages_focus`, `show_messages`, `show_errors`,
 `show_console`, `messages_clear`. None is bound to a key; use `app.bind`,
@@ -1430,8 +1451,9 @@ e.g. `app.bind("Ctrl+Alt+M", "view_messages")`.
 
 ### Scripting the message pane
 
-Tabs are named `"messages"`, `"errors"`, `"console"` and `"find"`; an
-omitted tab is the current one. For `"find"`, `messages.lines` gives the
+Tabs are named `"messages"`, `"errors"`, `"console"` and `"find"` (and a
+plugin view's id for `messages.tab`); an omitted tab is the current one.
+The `view.*` functions ([Views](#views)) work on these tabs too. For `"find"`, `messages.lines` gives the
 current search page (its title, then `file:line: text` per match) and
 `messages.clear` closes every page; `messages.add` does nothing there. `messages.show([on[, tab]])` (open, optionally on a tab, or
 collapse with `false`), `messages.shown()`, `messages.tab([name])` → the
@@ -1439,6 +1461,79 @@ current tab, `messages.add(tab, text)` (console lines get no time),
 `messages.lines([tab])` → the tab's lines, `messages.clear([tab])`,
 `messages.height([px])` → the open height, `messages.focus()`.
 `app.option("message_pane", on)` opens or collapses it.
+
+## Views
+
+The message pane (bottom) and the side pane (left) each hold **views**, a
+tab apiece: built-in ones (`messages`, `errors`, `console`, `find` at the
+bottom; `project` on the left) and those scripts and plugins define. Every
+view can be closed and opened again, by anyone:
+
+- **the mouse**: the `×` on a tab (or a middle click) closes it; a right
+  click on the tab strip lists every view of that pane, checked when it has a
+  tab, to open or close one. The strip wraps onto more rows when the pane is
+  too narrow.
+- **commands**: `view_open` (choose any view, closed ones too; View > Open
+  View...), `view_close` (choose an open one; View > Close View...),
+  `view_close_current` (the current tab of the pane you are in, else of the
+  message pane; bind it to a key). `show_messages`, `show_errors`,
+  `show_console`, `view_project` also bring their tab back.
+- **Lua**: `view.open(id)`, `view.close(id)`, `view.toggle(id)`.
+
+What is closed (and which tab is current) is kept with each pane's state,
+also for a plugin's views while the plugin is not loaded.
+
+A script or plugin view is a **text** view (read-only lines; Enter or a
+double click on a line calls `on_activate`) or a **tree** view (items with
+children; an item can be `lazy`, its children asked of `on_expand` when it
+is first opened). Either can have a right-click menu.
+
+```lua
+-- in a plugin's activate(ctx): ctx.view{...} (the plugin owns it);
+-- elsewhere view.define{...}
+ctx.view{
+  id = "docker", title = "Docker", pane = "left", kind = "tree",
+  items = {
+    { text = "Containers", id = "containers", lazy = true },
+    { text = "Images", id = "images", children = { "alpine", "debian" } },
+  },
+  on_expand = function(item, id)          -- a lazy item's children
+    return { { text = "web", id = "c:web", hint = "nginx:latest" } }
+  end,
+  on_activate = function(item, text, id) ui.message("picked " .. text) end,
+  menu = { { "Stop", function(item, id) ui.message("stop " .. item) end } },
+  on_refresh = function(id)                -- the ⟳ button (side pane)
+    view.set_items(id, { { text = "Containers", id = "containers", lazy = true } })
+  end,
+  on_open = function(id) end, on_close = function(id) end,
+}
+```
+
+`view.define(spec)` → id. `spec`: `id` (required; no spaces, commas or
+`=`), `title`, `pane` (`"bottom"`, the default, or `"left"`), `kind`
+(`"text"`, the default, or `"tree"`), `hint`, `closable` (default true),
+`open` (false: defined without a tab), `lines` (text), `items` (tree: each a
+string or `{text, id, hint, children, lazy, expanded}`), `menu` (`{ {caption,
+fn(item, view)}, ... }`; item: the selected item's id, or the caret line's
+text), and the callbacks `on_activate(item, text, view)` (text views:
+`(line, text, view)`), `on_expand(item, view)` → children, `on_refresh(view)`,
+`on_open(view)`, `on_close(view)`. Defining an id again replaces the view;
+a built-in id is refused. Callback errors go to the Errors tab. Scripts'
+views go away on `app.reload()` (the plugins make them again).
+
+`view.remove(id)` (a script's view), `view.open(id[, focus])`,
+`view.close(id)`, `view.toggle(id)` → shown, `view.is_open(id)` → `open,
+shown`, `view.list([pane])` → `{ {id, title, pane, kind, open, shown,
+current, closable, owner}, ... }`, `view.current([pane])` → id,
+`view.pane(pane[, open])` → open (collapse a pane with `false`),
+`view.title(id[, title])`. Text: `view.append(id, text)` (an unseen count
+on the tab while it can't be seen), `view.set_lines(id, lines)`,
+`view.lines(id)`, `view.clear(id)`. Tree: `view.set_items(id, items[,
+item])` (all items, or one item's children), `view.select(id, item)`,
+`view.expand(id, item[, on])`, `view.selected(id)` → `item, text` (text
+views: `line, text`; `project`: the selected path). `view.append`,
+`view.lines` and `view.clear` also work on `messages`, `errors`, `console`
+(and `lines`/`clear` on `find`).
 
 ## Colours and fonts
 
@@ -1660,7 +1755,11 @@ buffer, shown or not), `set_encoding(id, enc)`, `with(id, fn, ...)`,
 `child_state()` → `"normal"`/`"minimized"`/`"maximized"` and the active
 window's tile count. Views (windows) have ids: `list()` → `{id, buffer,
 active, window}` per view (`window`: the MDI window's number), `current()`,
-`buffer(view)`, `activate(view)`, `with(view, fn, ...)`. `dir` is
+`buffer(view)`, `activate(view)`, `with(view, fn, ...)`. `new([file[,
+dir]])` → the new view's id: a new editing window showing `file` (default
+the current buffer), in MDI mode a new MDI window, in Brief mode the active
+window split towards `dir` (default `"right"`); the command `window_new`
+(View > New Window) does the same, asking for the file. `dir` is
 `"up"`/`"down"`/`"left"`/`"right"`.
 
 **ui**: `message(s)`, `error(s)`, `beep()`, `prompt(label[, default])` →

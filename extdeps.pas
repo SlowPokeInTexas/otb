@@ -44,6 +44,8 @@ type
 { the terminal the shell command starts ('' when there is none): $TERMINAL,
   x-terminal-emulator, then the common ones }
 function FindTerminal: string;
+{ the ctags command's program is installed (on the PATH, or where it says) }
+function CtagsFound: Boolean;
 { every external program, looked for now }
 function ExternalPrograms: TExtPrograms;
 { Help > External Programs }
@@ -213,6 +215,11 @@ begin
   Result := S;
 end;
 
+function CtagsFound: Boolean;
+begin
+  Result := FindProgram(CtagsProgram) <> '';
+end;
+
 function CtagsEntry: TExtProgram;
 var
   Outp: string;
@@ -252,6 +259,8 @@ begin
   {$ENDIF}
   if Result.Install = '' then
     AddNote(Result, 'Install it with your package manager (universal-ctags or ctags).');
+  if Result.Found = '' then
+    AddNote(Result, 'Meanwhile otb makes tags with tree-sitter, for the languages that have a grammar.');
   AddNote(Result, 'More: ' + CtagsUrl);
 end;
 

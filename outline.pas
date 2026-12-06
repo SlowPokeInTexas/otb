@@ -3373,9 +3373,10 @@ end;
 procedure CmdViewOutline;
 begin
   if OutlineView = nil then Exit;
-  if (ProjectPane <> nil) and ProjectPane.Collapsed then
+  if (ProjectPane <> nil) and (ProjectPane.Collapsed or
+    (ProjectPane.Strip.Active <> ProjectPane.ProjectView)) then
   begin
-    ProjectPane.Collapsed := False;
+    ProjectPane.ShowProject;
     OutlineView.Collapsed := False;
   end
   else
@@ -3385,7 +3386,7 @@ end;
 procedure CmdOutlineFocus;
 begin
   if OutlineView = nil then Exit;
-  if ProjectPane <> nil then ProjectPane.Collapsed := False;
+  if ProjectPane <> nil then ProjectPane.ShowProject;
   OutlineView.FocusTree;
   Msg('Outline: Enter goes to the symbol, Esc returns to the editor.');
 end;
@@ -3423,7 +3424,7 @@ end;
 procedure CmdOutlineMode;
 begin
   if OutlineView = nil then Exit;
-  if ProjectPane <> nil then ProjectPane.Collapsed := False;
+  if ProjectPane <> nil then ProjectPane.ShowProject;
   OutlineView.Collapsed := False;
   if OutlineView.Mode = omTree then OutlineView.Mode := omList
   else OutlineView.Mode := omTree;
@@ -3463,7 +3464,7 @@ end;
 procedure CmdOutlineSearch;
 begin
   if OutlineView = nil then Exit;
-  if ProjectPane <> nil then ProjectPane.Collapsed := False;
+  if ProjectPane <> nil then ProjectPane.ShowProject;
   OutlineView.FocusFilter;
   Msg('Outline search: type words of the name; Down goes to the results, Enter to the first, Esc clears.');
 end;

@@ -226,8 +226,9 @@ const
     '  Symbol Outline Focus|outline_focus'#10 +
     '  Message Pan&e|view_messages'#10 +
     '  Message Pane Foc&us|messages_focus'#10 +
-    '  &Gutter|toggle_gutter'#10 +
-    '  L&ine Numbers|toggle_line_numbers'#10 +
+    '  Open Vie&w...|view_open'#10 +
+    '  Close V&iew...|view_close'#10 +
+    '  New Win&dow|window_new'#10 +
     '  -'#10 +
     '  Too&l Pane|view_tool_pane'#10 +
     '  &Navigation Pane|view_navigation_pane'#10 +
@@ -265,7 +266,6 @@ const
     '    &Show Fold Rules...|fold_rules_show'#10 +
     '    Fold &Patterns...|fold_patterns'#10 +
     '  He&x mode|hex_mode'#10 +
-    '  L&ine Numbers|toggle_line_numbers'#10 +
     '  -'#10 +
     '  Co&mpare files...|compare_files'#10 +
     '  Ne&xt difference|next_difference'#10 +

@@ -29,6 +29,11 @@ unit taggen;
     FullRescan changed files it generates the whole tree again.
   These run quietly: what they did goes to the Messages tab.
 
+  Without ctags (CtagsCmd's program not found), the same jobs make the tags
+  with tree-sitter instead (tstags.TTSTagger): each file of a language with
+  a grammar is parsed in this process, on the same threads, and its tags are
+  written as ctags would write them, so the rest is the same.
+
   New tags are written as a new generation in many short transactions, so
   nothing else waits long for the database; then the database switches to it
   and the old ones are deleted. A job that is stopped or dies leaves the old
@@ -92,7 +97,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF}
-  main, commands, edcore, cmdbrief, cmdextra, msgpane;
+  main, commands, edcore, cmdbrief, cmdextra, msgpane, tstags, extdeps;
 
 const
   // line numbers, whole kind names, signatures and end lines
@@ -103,6 +108,7 @@ const
   MaxAutoThreads = 16;
   MinFilesPerThread = 100;   // fewer files: not worth another ctags
   RetryMs = 3000;
+  MaxTSFile = 32 * 1024 * 1024;   // bigger files: not parsed for tags
   SaveDelay = 1000;        // ms after the last save before its files are re-tagged
   RefreshEvery = 30000;    // ms between looks for files changed outside otb
   FullRescan = 5000;       // more changed files than this: the whole tree again
@@ -142,6 +148,7 @@ type
     FAuto: Boolean;         // only when Dir has no tags yet
     FBackground: Boolean;
     FDir, FArgs, FOnly, FCmd: string;
+    FTagger: TTSTagger;     // no ctags: tree-sitter makes the tags (nil: ctags)
     FQueued: TQueued;       // what the queue had (put back when another otb is busy)
     FClear: TStringList;    // files whose tags go before the new ones come (absolute)
     FTimeStart: Int64;      // when the job started (Unix seconds, local)
@@ -161,6 +168,7 @@ type
     procedure ReleaseLock;
     function Covered: Boolean;
     procedure RunCtags;
+    procedure RunTreeSitter(Files: TStrings);
     function TreeParts(out Res: TPartFiles): Boolean;
     procedure WriteParts(const Res: TPartFiles);
     function MetaInt(const Key: string): Int64;
@@ -184,6 +192,8 @@ type
   TTagPart = class(TThread)
   private
     FDir, FProg, FCmd, FOut: string;
+    FTagger: TTSTagger;     // set: tree-sitter on FShare in place of FCmd
+    FShare: TStrings;
     FStop: PBoolean;
     FRes: TPartFile;
     FError: string;
@@ -227,6 +237,7 @@ end;
 
 destructor TTagJob.Destroy;
 begin
+  FTagger.Free;
   FQueued.Free;
   FClear.Free;
   inherited Destroy;
@@ -366,6 +377,148 @@ begin
     raise Exception.CreateFmt('%s wrote no tags for %s.', [FCmd, FDir]);
 end;
 
+{ the text of a file to parse for tags; False: too big, binary, unreadable }
+function ReadSource(const FileName: string; out Text: string): Boolean;
+var
+  F: TFileStream;
+  N: Int64;
+begin
+  Result := False;
+  Text := '';
+  try
+    F := TFileStream.Create(FileName, fmOpenRead or fmShareDenyNone);
+    try
+      N := F.Size;
+      if N > MaxTSFile then Exit;
+      SetLength(Text, N);
+      if N > 0 then F.ReadBuffer(Text[1], N);
+    finally
+      F.Free;
+    end;
+  except
+    Exit;
+  end;
+  // a NUL near the start: not text
+  Result := Pos(#0, Copy(Text, 1, 8192)) = 0;
+end;
+
+{ the tags of Files (absolute) by tree-sitter, written to OutFile as ctags
+  writes them; False when Stop^ ended it }
+function WriteTreeSitterTags(Tagger: TTSTagger; Files: TStrings; const OutFile: string;
+  Stop: PBoolean): Boolean;
+var
+  F: TFileStream;
+  I, J: Integer;
+  Text, Line: string;
+  Tags: TTagEntries;
+begin
+  Result := False;
+  F := TFileStream.Create(OutFile, fmCreate);
+  try
+    for I := 0 to Files.Count - 1 do
+    begin
+      if Stop^ then Exit;
+      if (Pos(#9, Files[I]) > 0) or not Tagger.Handles(Files[I]) then Continue;
+      if not ReadSource(Files[I], Text) then Continue;
+      try
+        if not Tagger.Tags(Files[I], Text, Tags) then Continue;
+      except
+        Continue;   // one file the parser chokes on: the others still
+      end;
+      for J := 0 to High(Tags) do
+        if (Tags[J].Name <> '') and (Pos(#9, Tags[J].Name) = 0) then
+        begin
+          Line := TagFileLine(Tags[J]) + #10;
+          F.WriteBuffer(Line[1], Length(Line));
+        end;
+    end;
+    Result := True;
+  finally
+    F.Free;
+  end;
+end;
+
+{ the files a scan's arguments name (as cmdtools writes them: quoted names
+  and wildcards, relative to Dir; options are passed by), absolute }
+procedure ArgFiles(const Dir, Args: string; List: TStrings);
+var
+  I, L: Integer;
+  W, D, P: string;
+  Q: Char;
+  Have: Boolean;
+  SR: TSearchRec;
+
+  procedure Take;
+  begin
+    if Have and (W <> '') and (W[1] <> '-') then
+    begin
+      if not FilenameIsAbsolute(W) then W := IncludeTrailingPathDelimiter(Dir) + W;
+      if (Pos('*', W) > 0) or (Pos('?', W) > 0) then
+      begin
+        P := ExtractFilePath(W);
+        if FindFirst(W, faAnyFile, SR) = 0 then
+        try
+          repeat
+            if (SR.Attr and faDirectory) = 0 then List.Add(P + SR.Name);
+          until FindNext(SR) <> 0;
+        finally
+          FindClose(SR);
+        end;
+      end
+      else if FileExists(W) then
+        List.Add(ExpandFileName(W));
+    end;
+    W := '';
+    Have := False;
+  end;
+
+begin
+  D := Args;
+  L := Length(D);
+  I := 1;
+  W := '';
+  Have := False;
+  while I <= L do
+  begin
+    case D[I] of
+      ' ', #9:
+        Take;
+      '''', '"':
+        begin
+          // to the closing quote, as it is
+          Q := D[I];
+          Have := True;
+          Inc(I);
+          while (I <= L) and (D[I] <> Q) do
+          begin
+            W := W + D[I];
+            Inc(I);
+          end;
+        end;
+      {$IFNDEF WINDOWS}
+      '\':
+        begin
+          // \' (ShellQuote's quote inside quotes): the next character as it is
+          Have := True;
+          if I < L then Inc(I);
+          W := W + D[I];
+        end;
+      {$ENDIF}
+    else
+      Have := True;
+      W := W + D[I];
+    end;
+    Inc(I);
+  end;
+  Take;
+end;
+
+{ RunCtags' work by tree-sitter, on Files (absolute), into FTemp }
+procedure TTagJob.RunTreeSitter(Files: TStrings);
+begin
+  if not WriteTreeSitterTags(FTagger, Files, FTemp, @FStop) then FStopped := True;
+end;
+
 const
   PartSchema =
     'CREATE TABLE f (id INTEGER PRIMARY KEY, path TEXT);' +
@@ -440,9 +593,12 @@ end;
 procedure TTagPart.Execute;
 var
   Ix: ITagIndex;
+  Ran: Boolean;
 begin
   try
-    if not RunTool(FDir, FProg, FCmd, FStop) then
+    if FTagger <> nil then Ran := WriteTreeSitterTags(FTagger, FShare, FOut, FStop)
+    else Ran := RunTool(FDir, FProg, FCmd, FStop);
+    if not Ran then
       FStopped := True
     else if not FileExists(FOut) then
       raise Exception.CreateFmt('%s wrote no tags.', [FProg])
@@ -576,7 +732,21 @@ begin
   Lines := TStringList.Create;
   ListOut := FTemp + '.files';
   try
-    if N > 1 then
+    if FTagger <> nil then
+    begin
+      // no ctags: the files tree-sitter can tag
+      WalkChanged(FDir, Low(Int64), Lines);
+      if FStop then
+      begin
+        FStopped := True;
+        Exit;
+      end;
+      for I := 0 to Lines.Count - 1 do
+        if FTagger.Handles(Lines[I]) then Paths.Add(Lines[I]);
+      Lines.Clear;
+      N := Min(N, Paths.Count div MinFilesPerThread);
+    end
+    else if N > 1 then
     begin
       // the files, and their languages ("path: Lang"; NONE: ctags passes it by)
       try
@@ -614,7 +784,7 @@ begin
       Parts[J] := nil;
     end;
     try
-      if N > 1 then
+      if (N > 1) or (FTagger <> nil) then
       begin
         SetLength(Sizes, Paths.Count);
         SetLength(Order, Paths.Count);
@@ -649,7 +819,11 @@ begin
         Parts[J].FOut := FTemp + '.' + IntToStr(J);
         Parts[J].FRes := Res[J];
         Parts[J].FStop := @FStop;
-        if N = 1 then
+        Parts[J].FTagger := FTagger;
+        Parts[J].FShare := Shares[J];
+        if FTagger <> nil then
+          // tree-sitter on its share, in the thread
+        else if N = 1 then
           Parts[J].FCmd := FCmd + TagFields + '-f ' + ShellQuote(Parts[J].FOut) + ' -R .'
         else
         begin
@@ -1157,6 +1331,10 @@ begin
       FSkipped := True;
       Exit;
     end;
+    if FTagger <> nil then
+      RunTreeSitter(Changed)
+    else
+    begin
     // ctags on just those files: their names in a list file
     ListFile := FTemp + '.list';
     L := TStringList.Create;
@@ -1171,6 +1349,7 @@ begin
       RunCtags;
     finally
       SysUtils.DeleteFile(ListFile);
+    end;
     end;
     if FStopped then Exit;
     for I := 0 to Changed.Count - 1 do
@@ -1190,6 +1369,7 @@ procedure TTagJob.Work;
 var
   Old, New: ITagIndex;
   Parts: TPartFiles;
+  Files: TStringList;
   FN: string;
   Gen: Int64;
 begin
@@ -1217,7 +1397,18 @@ begin
   end
   else
   begin
-    RunCtags;
+    if FTagger <> nil then
+    begin
+      Files := TStringList.Create;
+      try
+        ArgFiles(FDir, FArgs, Files);
+        RunTreeSitter(Files);
+      finally
+        Files.Free;
+      end;
+    end
+    else
+      RunCtags;
     if FStopped then Exit;
     New := ParseTagsFile(FTemp, FDir);
   end;
@@ -1294,6 +1485,7 @@ begin
   Result := Format('Tagged %s symbols', [Thousands(J.FCount)]);
   if J.FFiles > 0 then Result := Result + Format(' across %s files', [Thousands(J.FFiles)]);
   Result := Result + ' in ' + T;
+  if J.FTagger <> nil then Result := Result + ' with tree-sitter (no ctags)';
   if J.FThreads > 1 then Result := Result + Format(' on %d threads', [J.FThreads]);
   if J.FCount > 0 then
     Result := Result + Format(' - %s tags/s', [Thousands(Round(J.FCount / Secs))]);
@@ -1335,6 +1527,12 @@ begin
   Job.FAuto := Auto;
   Job.FBackground := Background;
   Job.FCmd := CtagsCmd;
+  if not CtagsFound then
+  begin
+    // no ctags: tree-sitter (grammars and queries loaded here, on the main thread)
+    Job.FTagger := TTSTagger.Create;
+    if not Job.FTagger.Usable then FreeAndNil(Job.FTagger);
+  end;
   Job.FLock := THandle(-1);
   // the lock and the working files are the directory's own
   CleanContextTemp(Dir);

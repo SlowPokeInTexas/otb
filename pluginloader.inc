@@ -63,7 +63,7 @@ const
     '    table.insert(p.shadowed, pdir)'#10 +
     '  else'#10 +
     '    plugins[name] = { name = name, dir = pdir, state = "found",'#10 +
-    '                      commands = {}, keys = {}, menus = {}, languages = {} }'#10 +
+    '                      commands = {}, keys = {}, menus = {}, languages = {}, views = {} }'#10 +
     '    order[#order + 1] = name'#10 +
     '  end'#10 +
     'end'#10 +
@@ -164,6 +164,22 @@ const
     '    p.menus[#p.menus + 1] = { path = path, caption = caption, command = command }'#10 +
     '  end'#10 +
     ''#10 +
+    '  -- ctx.view(spec): a view (a tab) of the message pane or the side pane,'#10 +
+    '  -- see view.define; the plugin is its owner. Its id must be its own: an id'#10 +
+    '  -- another plugin''s view has is refused.'#10 +
+    '  function ctx.view(spec)'#10 +
+    '    if type(spec) ~= "table" then error("bad argument #1 to view (table expected)", 2) end'#10 +
+    '    for _, v in ipairs(view.list()) do'#10 +
+    '      if v.id == spec.id and v.owner ~= "" and v.owner ~= p.name then'#10 +
+    '        error((''view "%s" already belongs to plugin %s''):format(spec.id, v.owner), 2)'#10 +
+    '      end'#10 +
+    '    end'#10 +
+    '    spec.owner = p.name'#10 +
+    '    local id = view.define(spec)'#10 +
+    '    p.views[#p.views + 1] = id'#10 +
+    '    return id'#10 +
+    '  end'#10 +
+    ''#10 +
     '  -- ctx.language(id, spec): see lang.define'#10 +
     '  function ctx.language(id, spec)'#10 +
     '    lang.define(id, spec)'#10 +
@@ -251,7 +267,8 @@ const
     '      for _, c in ipairs(p.commands) do app.define(c.name, nil) end'#10 +
     '      for _, k in ipairs(p.keys) do pcall(app.unbind, k.key) end'#10 +
     '      for _, id in ipairs(p.languages) do pcall(lang.remove, id) end'#10 +
-    '      p.commands, p.keys, p.languages = {}, {}, {}'#10 +
+    '      for _, id in ipairs(p.views) do pcall(view.remove, id) end'#10 +
+    '      p.commands, p.keys, p.languages, p.views = {}, {}, {}, {}'#10 +
     '      return fail(p, "error", tostring(r))'#10 +
     '    end'#10 +
     '    exports[p.name] = r'#10 +
@@ -290,6 +307,7 @@ const
     '    keys = copy_list(p.keys, { "key", "command" }),'#10 +
     '    menus = copy_list(p.menus, { "path", "caption", "command" }),'#10 +
     '    languages = { table.unpack(p.languages or {}) },'#10 +
+    '    views = { table.unpack(p.views or {}) },'#10 +
     '    shadowed = p.shadowed and { table.unpack(p.shadowed) } or nil,'#10 +
     '    log = p.log and { table.unpack(p.log) } or nil,'#10 +
     '  }'#10 +

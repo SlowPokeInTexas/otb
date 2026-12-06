@@ -60,7 +60,7 @@ for _, f in ipairs(found) do
     table.insert(p.shadowed, pdir)
   else
     plugins[name] = { name = name, dir = pdir, state = "found",
-                      commands = {}, keys = {}, menus = {}, languages = {} }
+                      commands = {}, keys = {}, menus = {}, languages = {}, views = {} }
     order[#order + 1] = name
   end
 end
@@ -161,6 +161,22 @@ local function make_ctx(p)
     p.menus[#p.menus + 1] = { path = path, caption = caption, command = command }
   end
 
+  -- ctx.view(spec): a view (a tab) of the message pane or the side pane,
+  -- see view.define; the plugin is its owner. Its id must be its own: an id
+  -- another plugin's view has is refused.
+  function ctx.view(spec)
+    if type(spec) ~= "table" then error("bad argument #1 to view (table expected)", 2) end
+    for _, v in ipairs(view.list()) do
+      if v.id == spec.id and v.owner ~= "" and v.owner ~= p.name then
+        error(('view "%s" already belongs to plugin %s'):format(spec.id, v.owner), 2)
+      end
+    end
+    spec.owner = p.name
+    local id = view.define(spec)
+    p.views[#p.views + 1] = id
+    return id
+  end
+
   -- ctx.language(id, spec): see lang.define
   function ctx.language(id, spec)
     lang.define(id, spec)
@@ -248,7 +264,8 @@ local function activate(p, visiting)
       for _, c in ipairs(p.commands) do app.define(c.name, nil) end
       for _, k in ipairs(p.keys) do pcall(app.unbind, k.key) end
       for _, id in ipairs(p.languages) do pcall(lang.remove, id) end
-      p.commands, p.keys, p.languages = {}, {}, {}
+      for _, id in ipairs(p.views) do pcall(view.remove, id) end
+      p.commands, p.keys, p.languages, p.views = {}, {}, {}, {}
       return fail(p, "error", tostring(r))
     end
     exports[p.name] = r
@@ -287,6 +304,7 @@ local function info(p)
     keys = copy_list(p.keys, { "key", "command" }),
     menus = copy_list(p.menus, { "path", "caption", "command" }),
     languages = { table.unpack(p.languages or {}) },
+    views = { table.unpack(p.views or {}) },
     shadowed = p.shadowed and { table.unpack(p.shadowed) } or nil,
     log = p.log and { table.unpack(p.log) } or nil,
   }

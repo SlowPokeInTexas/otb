@@ -308,15 +308,18 @@ at its first start, and a language's missing server the first time a file
 of it is opened.
 
 **Universal Ctags** (`ctags`) is the one to install first: it is optional,
-but every tag feature needs it.
-otb starts and edits without it; what changes is:
+but tags are best made with it.
+otb starts and edits without it, and still makes tags: tree-sitter does it
+instead, for the languages that have a grammar (C, C++, C#, Java,
+JavaScript, TypeScript, Go, Rust, PHP, Python, Pascal, Lua, shell, make).
+What changes is:
 
-- no tags are made: **Tools > Generate Tags**, `tag_scan_*` and the automatic
-  tags (`auto_tags`) report that ctags could not be run;
-- so nothing that reads tags has any to read: Go to Symbol and the other tag
-  lookups, tags-first Find, Replace and File Find (they are plain text
-  searches), `goto_definition` without a language server, the outline's
-  symbols from other files, and the up-to-date tags of edited files;
+- files of other languages (JSON, Markdown, CSS...) get no tags;
+- fewer symbols in some languages: a language with no tags query is tagged
+  from its outline query, which leaves out what the outline does (local
+  variables, some fields); C and C++ have tags queries and lose little;
+- tagging a tree takes longer (about three times as long on the grammars'
+  own sources), and a file over 32 MB is passed by;
 - the outline still works, from tree-sitter or the language's patterns.
 
 Install it from the system's packages: `sudo dnf install ctags` (Fedora),
@@ -333,7 +336,7 @@ installs it), but the build itself never runs it.
 
 | Program                                                    | Turns on                                                            | Install (Fedora; other systems similar)                                             |
 | ---------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| Universal Ctags (`ctags`), see above                       | every tag feature (generating, lookups, tags-first searches), the outline's fallback | `sudo dnf install ctags` (Debian: `universal-ctags`). Exuberant Ctags is not enough |
+| Universal Ctags (`ctags`), see above                       | the best tags (without it tree-sitter makes them, for languages with a grammar), the outline's fallback | `sudo dnf install ctags` (Debian: `universal-ctags`). Exuberant Ctags is not enough |
 | `git`                                                      | the `vcs_*` commands (no menu for now), `tools/build-treesitter.sh` | `sudo dnf install git`                                                              |
 | a terminal (`$TERMINAL`, `x-terminal-emulator`, konsole, gnome-terminal, ptyxis, xfce4-terminal, kitty, alacritty, foot, wezterm or `xterm`) | the `shell` command | any |
 

@@ -37,6 +37,9 @@ type
     { calls the function below NArgs arguments on the stack; False and Err
       when it raised }
     function CallTop(NArgs: Integer; out Err: string): Boolean;
+    { the same, leaving NResults results on the stack when it went well
+      (nothing when it raised) }
+    function CallTopN(NArgs, NResults: Integer; out Err: string): Boolean;
     constructor Create;
     destructor Destroy; override;
     procedure Open;
@@ -94,7 +97,7 @@ const
     '    return unpack(r, 1, r.n)'#10 +
     '  end'#10 +
     'end'#10 +
-    'for _, name in ipairs({"ed","buf","win","ui","app","lang","gutter","project","messages","fold","outline","settings"}) do'#10 +
+    'for _, name in ipairs({"ed","buf","win","ui","app","lang","gutter","project","messages","fold","outline","settings","view"}) do'#10 +
     '  local mod = _G[name]'#10 +
     '  if mod then for k, f in pairs(mod) do mod[k] = wrap(f) end end'#10 +
     'end'#10 +
@@ -357,6 +360,26 @@ begin
     lua_pop(FL, 1);
   end;
   lua_settop(FL, Base - 1);
+end;
+
+function TLuaHost.CallTopN(NArgs, NResults: Integer; out Err: string): Boolean;
+var
+  Base: Integer;
+begin
+  Base := lua_gettop(FL) - NArgs;
+  lua_pushcclosure(FL, @MsgHandler, 0);
+  lua_insert(FL, Base);
+  Result := lua_pcall(FL, NArgs, NResults, Base) = LUA_OK;
+  if Result then
+  begin
+    Err := '';
+    lua_remove(FL, Base);   // the handler; the results stay
+  end
+  else
+  begin
+    Err := lua_tostring(FL, -1);
+    lua_settop(FL, Base - 1);
+  end;
 end;
 
 function TLuaHost.FinishRegistration(out Err: string): Boolean;

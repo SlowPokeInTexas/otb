@@ -14,6 +14,11 @@ unit tstags;
   ctags made) that is still a word in its text must be among them.
   Otherwise the caller uses ctags for that file, as before.
 
+  Without ctags (not installed), tree-sitter makes all the tags: a whole
+  tree's too (TTSTagger, for taggen's threads). A language with no tags
+  rules then gets its tags from its outline query (the same captures), with
+  '.' joining scopes.
+
   Grammars and queries are loaded and compiled here, on the main thread
   (languages are looked up there too). }
 
@@ -22,7 +27,7 @@ unit tstags;
 interface
 
 uses
-  Classes, SysUtils, tagindex;
+  Classes, SysUtils, tagindex, treesitter;
 
 { FileName's tags from Text with tree-sitter (FileName says the language
   and the grammar). False: its language has no tree-sitter tags, or they
@@ -43,10 +48,47 @@ function BlindNames(const FileName, Text: string; const Old: TStringArray): TStr
 { the language of FileName has tree-sitter tags }
 function HasTreeSitterTags(const FileName: string): Boolean;
 
+{ as TreeSitterTags, and when the language has no tags rules, from its
+  outline query: for when there is no ctags }
+function TreeSitterAnyTags(const FileName, Text: string; out Tags: TTagEntries): Boolean;
+
+type
+  TTaggerRule = record
+    Files: TStringArray;     // globs; none: any file
+    Lang: Pointer;
+    Query: PTSQuery;
+    CLike: Boolean;          // a tags rule (C, C++): bodies end at their brace
+    Nested, Directives: Boolean;   // Pascal's brace comments (BlankNestedBraces)
+  end;
+
+  TTaggerLang = record
+    Globs: TStringArray;
+    Rules: array of TTaggerRule;
+  end;
+
+  { the tags tree-sitter can make for any file, without ctags: each
+    language's tags rules, else its outline query. Made on the main thread
+    (grammars and queries are loaded there, languages looked up); then only
+    read, so any thread can use it. }
+  TTSTagger = class
+  private
+    FLangs: array of TTaggerLang;
+    FUsable: Boolean;
+    function Find(const FileName: string; out R: TTaggerRule): Boolean;
+  public
+    constructor Create;
+    { some language has tree-sitter tags (the runtime loaded) }
+    property Usable: Boolean read FUsable;
+    { FileName's language has tree-sitter tags }
+    function Handles(const FileName: string): Boolean;
+    { FileName's tags from Text; False when its language has none }
+    function Tags(const FileName, Text: string; out Entries: TTagEntries): Boolean;
+  end;
+
 implementation
 
 uses
-  Masks, Generics.Collections, languages, treesitter, outline;
+  Masks, Generics.Collections, languages, outline;
 
 type
   TCompiled = record
@@ -60,8 +102,15 @@ var
   Compiled: array of TCompiled;
   Reported: TStringList = nil;
 
-{ the tags rule of FileName's language that fits it; False: none }
-function RuleFor(const FileName: string; out Grammar, Entry, Query: string): Boolean;
+type
+  TRuleSrc = record
+    Grammar, Entry, Query: string;
+    CLike, Nested, Directives: Boolean;
+  end;
+
+{ the tags rule of FileName's language that fits it; False: none. Outline:
+  else its outline query }
+function RuleFor(const FileName: string; Outline: Boolean; out R: TRuleSrc): Boolean;
 var
   L: TLanguage;
   I, J: Integer;
@@ -69,8 +118,11 @@ var
   Fits: Boolean;
 begin
   Result := False;
+  R := Default(TRuleSrc);
   L := DetectLanguage(FileName, '');
-  if (L = nil) or (Length(L.TSTags) = 0) then Exit;
+  if L = nil then Exit;
+  R.Nested := L.TSNestedComments;
+  R.Directives := L.TSBlankDirectives;
   Base := ExtractFileName(FileName);
   for I := 0 to High(L.TSTags) do
   begin
@@ -78,18 +130,26 @@ begin
     for J := 0 to High(L.TSTags[I].Files) do
       if MatchesMask(Base, L.TSTags[I].Files[J], False) then Fits := True;
     if not Fits then Continue;
-    Grammar := L.TSTags[I].Grammar;
-    Entry := L.TSTags[I].Entry;
-    Query := L.TSTags[I].Query;
+    R.Grammar := L.TSTags[I].Grammar;
+    R.Entry := L.TSTags[I].Entry;
+    R.Query := L.TSTags[I].Query;
+    R.CLike := True;
+    Exit(True);
+  end;
+  if Outline and (L.TSGrammar <> '') and (L.TSQuery <> '') then
+  begin
+    R.Grammar := L.TSGrammar;
+    R.Entry := L.TSEntry;
+    R.Query := L.TSQuery;
     Exit(True);
   end;
 end;
 
 function HasTreeSitterTags(const FileName: string): Boolean;
 var
-  G, E, Q: string;
+  R: TRuleSrc;
 begin
-  Result := RuleFor(FileName, G, E, Q);
+  Result := RuleFor(FileName, False, R);
 end;
 
 { the grammar and compiled query, once each }
@@ -264,11 +324,16 @@ begin
   Result := Lo;
 end;
 
-function TreeSitterTags(const FileName, Text: string; out Tags: TTagEntries): Boolean;
+{ FileName's tags from Text, by the query Q of the grammar Lang. Thread-safe.
+  CLike: a tags rule of C or C++ (bodies end at their closing brace, as ctags
+  has them; extern declarations and keywords are not tags; only structs,
+  classes and the like are scopes, joined by ::); else an outline query
+  (any definition around another is its scope, joined by '.'). }
+function MakeTags(const FileName, Text: string; Lang: Pointer; Q: PTSQuery;
+  CLike, Nested, Directives: Boolean): TTagEntries;
 var
-  G, E, Qs: string;
-  Lang: Pointer;
-  Q: PTSQuery;
+  Tags: TTagEntries;
+  Sep, Parsed: string;
   D: TTSDefArray;
   T: TTSDef;
   Lines: TStringList;
@@ -278,10 +343,15 @@ var
   Scope: string;
 begin
   Tags := nil;
-  Result := False;
-  if not RuleFor(FileName, G, E, Qs) then Exit;
-  if not Compile(G, E, Qs, Lang, Q) then Exit;
-  D := TSOutline(Lang, Q, Text);
+  // blanked (same length) for the parser only: patterns are the real lines
+  Parsed := Text;
+  if Nested or Directives then
+  begin
+    UniqueString(Parsed);
+    BlankNestedBraces(Parsed, Directives);
+  end;
+  if CLike then Sep := '::' else Sep := '.';
+  D := TSOutline(Lang, Q, Parsed);
   // a body ends at its closing brace, as ctags has it: a macro the grammar
   // cannot read can end a definition early in the syntax tree
   N := 1;
@@ -301,7 +371,7 @@ begin
     // the row of its last character (a #define's node takes its line break)
     if D[I].EndByte > D[I].StartByte then
       D[I].EndRow := RowOf(Starts, D[I].EndByte - 1);
-    if HasBody(D[I].Kind) then
+    if CLike and HasBody(D[I].Kind) then
     begin
       B := BraceEnd(Text, D[I].StartByte, D[I].EndByte);
       if B >= 0 then
@@ -340,20 +410,23 @@ begin
         (D[I].EndByte = D[I - 1].EndByte) and (D[I].Name = D[I - 1].Name) then Continue;
       while (SP > 0) and not ((D[I].StartByte >= D[Stack[SP - 1]].StartByte) and
         (D[I].EndByte <= D[Stack[SP - 1]].EndByte)) do Dec(SP);
-      if (D[I].Kind = 'variable') and IsExtern(Text, D[I].StartByte, D[I].EndByte) then Continue;
-      if IsKeyword(D[I].Name) then Continue;
+      if CLike and (D[I].Kind = 'variable') and
+        IsExtern(Text, D[I].StartByte, D[I].EndByte) then Continue;
+      if CLike and IsKeyword(D[I].Name) then Continue;
+      // an outline's headings (Pascal's interface, implementation): no symbols
+      if not CLike and (D[I].Kind = 'section') then Continue;
       // the named containers around it, outermost first: A::B
       Scope := '';
       for J := 0 to SP - 1 do
         if D[Stack[J]].Name <> '' then
         begin
-          if Scope <> '' then Scope := Scope + '::';
+          if Scope <> '' then Scope := Scope + Sep;
           Scope := Scope + D[Stack[J]].Name;
         end;
       // Foo of Foo::Bar written outside Foo
       if D[I].Scope <> '' then
       begin
-        if Scope <> '' then Scope := Scope + '::';
+        if Scope <> '' then Scope := Scope + Sep;
         Scope := Scope + StringReplace(D[I].Scope, ' ', '', [rfReplaceAll]);
       end;
       Tags[N] := Default(TTagEntry);
@@ -369,7 +442,7 @@ begin
       Tags[N].WholeLine := True;
       if D[I].Signature <> '' then Tags[N].Signature := Signature(D[I].Signature);
       Inc(N);
-      if IsContainer(D[I].Kind) then
+      if (not CLike and (D[I].Name <> '')) or IsContainer(D[I].Kind) then
       begin
         Stack[SP] := I;
         Inc(SP);
@@ -379,7 +452,117 @@ begin
   finally
     Lines.Free;
   end;
-  Result := True;
+  Result := Tags;
+end;
+
+function TreeSitterTags(const FileName, Text: string; out Tags: TTagEntries): Boolean;
+var
+  R: TRuleSrc;
+  Lang: Pointer;
+  Q: PTSQuery;
+begin
+  Tags := nil;
+  Result := RuleFor(FileName, False, R) and Compile(R.Grammar, R.Entry, R.Query, Lang, Q);
+  if Result then Tags := MakeTags(FileName, Text, Lang, Q, True, R.Nested, R.Directives);
+end;
+
+function TreeSitterAnyTags(const FileName, Text: string; out Tags: TTagEntries): Boolean;
+var
+  R: TRuleSrc;
+  Lang: Pointer;
+  Q: PTSQuery;
+begin
+  Tags := nil;
+  Result := RuleFor(FileName, True, R) and Compile(R.Grammar, R.Entry, R.Query, Lang, Q);
+  if Result then Tags := MakeTags(FileName, Text, Lang, Q, R.CLike, R.Nested, R.Directives);
+end;
+
+{ TTSTagger }
+
+constructor TTSTagger.Create;
+var
+  I, J, N: Integer;
+  L: TLanguage;
+  R: TTaggerRule;
+
+  procedure Add(const Files: TStringArray; const G, E, Qs: string; CLike: Boolean);
+  begin
+    R := Default(TTaggerRule);
+    if not Compile(G, E, Qs, R.Lang, R.Query) then Exit;
+    R.Files := Copy(Files);
+    R.CLike := CLike;
+    R.Nested := L.TSNestedComments;
+    R.Directives := L.TSBlankDirectives;
+    with FLangs[N] do
+    begin
+      SetLength(Rules, Length(Rules) + 1);
+      Rules[High(Rules)] := R;
+    end;
+    FUsable := True;
+  end;
+
+begin
+  inherited Create;
+  SetLength(FLangs, LanguageCount);
+  for N := 0 to LanguageCount - 1 do
+  begin
+    L := LanguageAt(N);
+    SetLength(FLangs[N].Globs, L.Files.Count);
+    for I := 0 to L.Files.Count - 1 do FLangs[N].Globs[I] := L.Files[I];
+    for J := 0 to High(L.TSTags) do
+      Add(L.TSTags[J].Files, L.TSTags[J].Grammar, L.TSTags[J].Entry, L.TSTags[J].Query, True);
+    if (L.TSGrammar <> '') and (L.TSQuery <> '') then
+      Add(nil, L.TSGrammar, L.TSEntry, L.TSQuery, False);
+  end;
+end;
+
+{ as DetectLanguage (by name only) and RuleFor, on what Create took }
+function TTSTagger.Find(const FileName: string; out R: TTaggerRule): Boolean;
+var
+  I, J, Score, Best, Lg: Integer;
+  Base: string;
+  Fits: Boolean;
+begin
+  Result := False;
+  Base := ExtractFileName(FileName);
+  Best := -1;
+  Lg := -1;
+  // later definitions win ties
+  for I := 0 to High(FLangs) do
+    for J := 0 to High(FLangs[I].Globs) do
+    begin
+      Score := GlobScore(Base, FLangs[I].Globs[J]);
+      if (Score >= 0) and (Score >= Best) then
+      begin
+        Best := Score;
+        Lg := I;
+      end;
+    end;
+  if Lg < 0 then Exit;
+  for I := 0 to High(FLangs[Lg].Rules) do
+  begin
+    R := FLangs[Lg].Rules[I];
+    Fits := Length(R.Files) = 0;
+    for J := 0 to High(R.Files) do
+      if MatchesMask(Base, R.Files[J], False) then Fits := True;
+    if Fits then Exit(True);
+  end;
+end;
+
+function TTSTagger.Handles(const FileName: string): Boolean;
+var
+  R: TTaggerRule;
+begin
+  Result := Find(FileName, R);
+end;
+
+function TTSTagger.Tags(const FileName, Text: string; out Entries: TTagEntries): Boolean;
+var
+  R: TTaggerRule;
+begin
+  Entries := nil;
+  Result := Find(FileName, R);
+  if Result then Entries := MakeTags(FileName, Text, R.Lang, R.Query, R.CLike, R.Nested, R.Directives);
 end;
 
 { the words of Text: identifiers }

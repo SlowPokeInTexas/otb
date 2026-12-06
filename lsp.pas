@@ -1212,7 +1212,7 @@ var
 begin
   FMenu.Items.Clear;
   // right-clicked on the gutter, or near the left edge with it off
-  // (editorframe.pas); the item runs View > Gutter's command
+  // (editorframe.pas); the item runs toggle_gutter (Settings > Editor > Gutter)
   case ContextGutter of
     cgHide: Add('Hide &Gutter', 'toggle_gutter', True);
     cgShow: Add('Show &Gutter', 'toggle_gutter', True);

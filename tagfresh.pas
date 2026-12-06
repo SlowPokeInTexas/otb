@@ -13,7 +13,9 @@ unit tagfresh;
 
   A file's tags come from tree-sitter when its language has tree-sitter
   tags and they lose none of the names its present tags have (tstags);
-  otherwise from ctags on a copy of its text.
+  otherwise from ctags on a copy of its text. Without ctags, tree-sitter
+  makes every file's tags (by the language's outline query when it has no
+  tags rules).
 
   Saving a file under a context database writes its new tags into the
   database at once (the present generation), so they last; when that
@@ -36,7 +38,7 @@ implementation
 
 uses
   Classes, SysUtils, Process, LazFileUtils, FileUtil, taggen,
-  edcore, main, buffers, tstags, msgpane, context, Forms;
+  edcore, main, buffers, tstags, msgpane, context, Forms, extdeps;
 
 type
   TFresh = record
@@ -266,6 +268,12 @@ begin
     Exit;
   end;
   Result := nil;
+  if not CtagsFound then
+  begin
+    // no ctags: tree-sitter, by the language's outline query if need be
+    if TreeSitterAnyTags(FileName, Text, Result) then Source := 'tree-sitter';
+    Exit;
+  end;
   Ix := CtagsIndex(FileName, Text);
   if Ix = nil then Exit;
   Source := 'ctags';

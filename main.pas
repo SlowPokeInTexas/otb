@@ -144,7 +144,6 @@ type
     procedure AfterCommand;
     procedure FreePending;
     procedure RetireFrame(F: TEditorFrame);
-    procedure ReportError(const Err: string);
     procedure InitScripts;
     procedure SetupScriptDirs;
     procedure RunStartupScript(Data: PtrInt);
@@ -163,6 +162,8 @@ type
     { the key bound to a command, for menus ('' if none) }
     function KeyForCommand(const Command: string): string;
     procedure FocusActive;
+    { a script error: the message line, the Errors tab in full, stderr }
+    procedure ReportError(const Err: string);
     procedure GutterClicked(Sender: TObject; Line: Integer; const Part: string);
     { redraws every window's gutter (marks or gutter options changed) }
     procedure RefreshGutters;
@@ -361,7 +362,7 @@ uses
   {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF} welcome, diagnostics, luaapi, appearance, about, lsp, commands, defaults, edcore, cmdbrief, cmdextra, cmdtools, cmddlg,
   cmdemul, keymaps, cmdmdi, cmdfold, context, plugins, languages, folding,
   projpane, gutter, msgpane, outline, filewatch, instance, openfiles, taggen, tagfresh, settings, bracenav,
-  extdeps, bigfold, SynEditTypes{$IFDEF LCLGTK2}, gtk2{$ENDIF};
+  extdeps, bigfold, viewtabs, viewcmds, SynEditTypes{$IFDEF LCLGTK2}, gtk2{$ENDIF};
 
 {$R *.lfm}
 
@@ -685,6 +686,9 @@ begin
   LoadSettings;        // settings.ini (the Settings dialog's), which init.lua can override
   SetupScriptDirs;
   ShutdownPlugins(FLua);   // a reload: the old state's plugins go first
+  // and the views scripts made (their callbacks die with the state)
+  if MessagePane <> nil then MessagePane.RemoveScriptViews;
+  if ProjectPane <> nil then ProjectPane.RemoveScriptViews;
   // languages come from the scripts: buffers find theirs again at the end
   BeginLanguageBatch;
   ClearLanguages;

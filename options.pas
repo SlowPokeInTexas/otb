@@ -163,7 +163,8 @@ begin
   else if N = 'gutter' then Result := BoolValue(O^.Gutter)
   else if N = 'outline' then
     Result := BoolValue((OutlineView <> nil) and not OutlineView.Collapsed and
-      (ProjectPane <> nil) and not ProjectPane.Collapsed)
+      (ProjectPane <> nil) and not ProjectPane.Collapsed and
+      (ProjectPane.Strip.Active = ProjectPane.ProjectView))
   else if N = 'problems' then Result := BoolValue(ProblemsShown)
   else if N = 'lsp' then Result := BoolValue(LspEnabled)
   else if N = 'treesitter' then Result := BoolValue(OutlineTreeSitter)
@@ -247,7 +248,7 @@ begin
   begin
     if OutlineView <> nil then
     begin
-      if B and (ProjectPane <> nil) then ProjectPane.Collapsed := False;
+      if B and (ProjectPane <> nil) then ProjectPane.ShowProject;
       OutlineView.Collapsed := not B;
     end;
   end
