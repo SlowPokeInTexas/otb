@@ -221,14 +221,9 @@ const
     '  Fin&d a Setting...|settings_find'#10 +
     'View'#10 +
     '  Pro&ject Pane|view_project'#10 +
-    '  Project Pane F&ocus|project_pane_focus'#10 +
     '  S&ymbol Outline|view_outline'#10 +
-    '  Symbol Outline Focus|outline_focus'#10 +
     '  Message Pan&e|view_messages'#10 +
-    '  Message Pane Foc&us|messages_focus'#10 +
     '  Open Vie&w...|view_open'#10 +
-    '  Close V&iew...|view_close'#10 +
-    '  New Win&dow|window_new'#10 +
     '  -'#10 +
     '  Too&l Pane|view_tool_pane'#10 +
     '  &Navigation Pane|view_navigation_pane'#10 +

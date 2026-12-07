@@ -399,8 +399,14 @@ routines as the line-prompt commands, so both behave alike:
   (`find_close`) drops the page, and the pane's Clear drops them all. The
   editor stays on the file you were in, and Next / Previous Error (Ctrl+N /
   Ctrl+P) still step through the latest search.
-- **Goto Line Number** (line and column), **Set / Retrieve / Clear Random
-  Access Mark** (bookmarks 0-9 with where each one is).
+- **Goto Line Number** (line and column), **Set / Clear Random Access
+  Mark** (bookmarks 0-9, a-z with where each one is).
+- **Retrieve Random Access Mark** (`get_mark_dialog`, also Alt+J): the
+  bookmarks in a list (name, file name, line, full path; hovering a row
+  shows the whole path) over a preview of the text around the selected one,
+  with the bookmark's line highlighted. Enter or a double-click goes there,
+  typing a bookmark's name selects it, Esc cancels. Played back from a
+  macro or `app.play` as `{dialog={name="a", action="ok"}}`.
 - **Text**: Layout (indent style, tab spacing, right margin, display
   options), Text Sort (key column and length, marked block only, ignore case,
   ascending / descending), Change Case.
@@ -968,9 +974,8 @@ its width, the current tab and the closed tabs are kept in
 `ConfigDir/projectpane`.
 
 View menu: **Project Pane** (`view_project`, open on the project tab /
-collapse), **Project
-Pane Focus** (`project_pane_focus`, opens it, selects the current file and
-moves there). There are no default keys; bind them with
+collapse). `project_pane_focus` (in no menu) opens it, selects the current
+file and moves there. There are no default keys; bind them with
 `app.bind`, e.g. `app.bind("Ctrl+Alt+P", "project_pane_focus")`.
 
 The gutter and line numbers are set in **File > Settings > All Settings**, Editor > Gutter
@@ -1474,7 +1479,7 @@ view can be closed and opened again, by anyone:
   tab, to open or close one. The strip wraps onto more rows when the pane is
   too narrow.
 - **commands**: `view_open` (choose any view, closed ones too; View > Open
-  View...), `view_close` (choose an open one; View > Close View...),
+  View...), `view_close` (choose an open one; in no menu),
   `view_close_current` (the current tab of the pane you are in, else of the
   message pane; bind it to a key). `show_messages`, `show_errors`,
   `show_console`, `view_project` also bring their tab back.
@@ -1759,7 +1764,7 @@ active, window}` per view (`window`: the MDI window's number), `current()`,
 dir]])` → the new view's id: a new editing window showing `file` (default
 the current buffer), in MDI mode a new MDI window, in Brief mode the active
 window split towards `dir` (default `"right"`); the command `window_new`
-(View > New Window) does the same, asking for the file. `dir` is
+(in no menu) does the same, asking for the file. `dir` is
 `"up"`/`"down"`/`"left"`/`"right"`.
 
 **ui**: `message(s)`, `error(s)`, `beep()`, `prompt(label[, default])` →

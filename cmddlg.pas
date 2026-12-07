@@ -18,7 +18,7 @@ implementation
 uses
   Classes, SysUtils, Math, Controls, LazFileUtils, FileUtil,
   commands, edcore, editorframe, buffers, otbdlg, cmdbrief, cmdextra, main, largefile,
-  languages, bookmarks, calcdlg;
+  languages, bookmarks, bookmarkdlg, calcdlg;
 
 const
   pgFind = 0;
@@ -400,8 +400,12 @@ begin
 end;
 
 procedure CmdGetMarkDialog;
+var
+  N: Char;
 begin
-  MarkDialog(1);
+  // the list of bookmarks over a preview (bookmarkdlg.pas)
+  N := PickBookmark;
+  if N <> #0 then GotoBookmark(N);
 end;
 
 procedure CmdClearMarkDialog;
