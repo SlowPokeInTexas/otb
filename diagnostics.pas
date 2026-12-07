@@ -731,7 +731,7 @@ begin
   if GetTickCount64 - HoverSince < HoverDelay then Exit;
   if HintWin = nil then HintWin := THintWindow.Create(nil);
   R := HintWin.CalcHintRect(MulDiv(520, Screen.PixelsPerInch, 96), T, nil);
-  OffsetRect(R, P.X + 4, P.Y + MulDiv(20, Screen.PixelsPerInch, 96));
+  Types.OffsetRect(R, P.X + 4, P.Y + MulDiv(20, Screen.PixelsPerInch, 96));
   HintWin.ActivateHint(R, T);
 end;
 

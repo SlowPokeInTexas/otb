@@ -433,8 +433,8 @@ begin
   Result := 0;
 end;
 
-{ ed.bookmarks() -> { {name=, buf=, line=, col=}, ... } of the scope in use
-  (local: the current buffer's), in name order }
+(* ed.bookmarks() -> { {name=, buf=, line=, col=}, ... } of the scope in use
+  (local: the current buffer's), in name order *)
 function ed_bookmarks(L: Plua_State): Integer;
 var
   List: TBookmarkInfos;
@@ -641,7 +641,7 @@ begin
   Result := BufById(L, I).FoldRules;
 end;
 
-{ buf.folds(id) -> { {first=, last=}, ... } the marked fold regions }
+(* buf.folds(id) -> { {first=, last=}, ... } the marked fold regions *)
 function buf_folds(L: Plua_State): Integer;
 var
   H: TFoldHighlighter;
@@ -677,7 +677,7 @@ begin
   Result := 0;
 end;
 
-{ buf.fold_patterns(id) -> { {begin=, ["end"]=}, ... } }
+(* buf.fold_patterns(id) -> { {begin=, ["end"]=}, ... } *)
 function buf_fold_patterns(L: Plua_State): Integer;
 var
   H: TFoldHighlighter;
@@ -695,8 +695,8 @@ begin
   Result := 1;
 end;
 
-{ buf.set_fold_patterns(id, { {begin, end} or {begin=, ["end"]=}, ... })
-  for this buffer only; nil goes back to the pattern file }
+(* buf.set_fold_patterns(id, { {begin, end} or {begin=, ["end"]=}, ... })
+  for this buffer only; nil goes back to the pattern file *)
 function buf_set_fold_patterns(L: Plua_State): Integer;
 var
   B: TBuffer;
@@ -813,7 +813,7 @@ begin
   PushBool(L, R.State <> fsExpanded); lua_setfield(L, -2, 'collapsed');
 end;
 
-{ fold.rules([id]) -> { rule, ... } }
+(* fold.rules([id]) -> { rule, ... } *)
 function fold_rules(L: Plua_State): Integer;
 var
   H: TFoldHighlighter;
@@ -847,7 +847,7 @@ begin
   end;
 end;
 
-{ fold.set_rules(id, { rule, ... }): raises on a bad rule (nothing changes) }
+(* fold.set_rules(id, { rule, ... }): raises on a bad rule (nothing changes) *)
 function fold_set_rules(L: Plua_State): Integer;
 var
   B: TBuffer;
@@ -943,8 +943,8 @@ begin
   Result := 1;
 end;
 
-{ fold.suggest(first, last [, {indent=true, whole_line=false}]) -> begin, end
-  from the current buffer's lines }
+(* fold.suggest(first, last [, {indent=true, whole_line=false}]) -> begin, end
+  from the current buffer's lines *)
 function fold_suggest(L: Plua_State): Integer;
 var
   B, E: string;
@@ -969,8 +969,8 @@ begin
   Result := 1;
 end;
 
-{ fold.blocks(begin, end [, text]) -> { {first=, last=}, ... }: what the pair
-  folds in text (default: the current buffer) }
+(* fold.blocks(begin, end [, text]) -> { {first=, last=}, ... }: what the pair
+  folds in text (default: the current buffer) *)
 function fold_blocks(L: Plua_State): Integer;
 var
   T: TStringList;
@@ -1074,8 +1074,8 @@ begin
   Result := 0;
 end;
 
-{ outline.rows() -> the rows shown, in order: { {name, file, line, kind,
-  depth, is_file, active}, ... } (a tree's closed nodes hide their rows) }
+(* outline.rows() -> the rows shown, in order: { {name, file, line, kind,
+  depth, is_file, active}, ... } (a tree's closed nodes hide their rows) *)
 function outline_rows(L: Plua_State): Integer;
 var
   O: TOutlineView;
@@ -1134,9 +1134,9 @@ end;
 { ---- languages ---- }
 
 { a string or a list of strings in field Field of the table at T }
-{ treesitter.tags (the table on top): a list of {grammar=, entry=,
+(* treesitter.tags (the table on top): a list of {grammar=, entry=,
   query= or query_file=, files=} rules for tree-sitter tags; the grammar
-  defaults to the language's }
+  defaults to the language's *)
 procedure ReadStrings(L: Plua_State; T: Integer; const Field: string; List: TStrings); forward;
 
 procedure ReadTSTags(L: Plua_State; Lg: TLanguage);
@@ -1227,7 +1227,7 @@ begin
   lua_pop(L, 1);
 end;
 
-{ a {a, b} pair (or {Name1=, Name2=}) on top of the stack }
+(* a {a, b} pair (or {Name1=, Name2=}) on top of the stack *)
 procedure ReadPair(L: Plua_State; const Field, N1, N2: string; out A, B: string);
 
   function Get(const Name: string; Index: Integer): string;
@@ -1297,8 +1297,8 @@ begin
   lua_pop(L, 1);
 end;
 
-{ the strings list of a spec: "x" (open = close, no escape) or
-  {open, close, escape = "\\", multiline = true} }
+(* the strings list of a spec: "x" (open = close, no escape) or
+  {open, close, escape = "\\", multiline = true} *)
 procedure ReadStringDelims(L: Plua_State; T: Integer; S: TSyntax);
 var
   I, N, K: Integer;
@@ -1357,7 +1357,7 @@ begin
   lua_pop(L, 1);
 end;
 
-{ rules = { {pattern, kind}, ... } }
+(* rules = { {pattern, kind}, ... } *)
 procedure ReadRules(L: Plua_State; T: Integer; S: TSyntax);
 var
   I, N: Integer;
@@ -1442,7 +1442,7 @@ begin
   end;
 end;
 
-{ lang.tokens(id, line[, state]) -> { {kind, text}, ... }, end state }
+(* lang.tokens(id, line[, state]) -> { {kind, text}, ... }, end state *)
 function lang_tokens(L: Plua_State): Integer;
 var
   Lg: TLanguage;
@@ -1470,8 +1470,8 @@ begin
   Result := 2;
 end;
 
-{ the Lua value at I as JSON text: tables with keys 1..n are arrays, other
-  tables objects (an empty table: {}) }
+(* the Lua value at I as JSON text: tables with keys 1..n are arrays, other
+  tables objects (an empty table: {}) *)
 function LuaToJson(L: Plua_State; I: Integer): string;
 
   function Quote(const S: string): string;
@@ -1585,7 +1585,7 @@ begin
   lua_pop(L, 1);
 end;
 
-{ one server spec: {command=, args=, root_markers=, language_id=, init_options=, settings=} }
+(* one server spec: {command=, args=, root_markers=, language_id=, init_options=, settings=} *)
 function ReadLspConfig(L: Plua_State; I: Integer): TLspConfig;
 var
   S: TStringArray;
@@ -1609,7 +1609,7 @@ begin
   lua_pop(L, 1);
 end;
 
-{ lsp.status() -> { "gopls: ready, /path, 2 file(s)", ... } }
+(* lsp.status() -> { "gopls: ready, /path, 2 file(s)", ... } *)
 function lsp_status(L: Plua_State): Integer;
 var
   SL: TStringList;
@@ -1630,10 +1630,10 @@ begin
   Result := 1;
 end;
 
-{ lsp.problems([file]) -> { {file=, line=, col=, end_line=, end_col=,
+(* lsp.problems([file]) -> { {file=, line=, col=, end_line=, end_col=,
   severity="error"|"warning"|"info"|"hint", message=, source=, code=}, ... }:
   what the language servers reported, for file or every file; lines and
-  columns 1-based (columns in bytes for an open file) }
+  columns 1-based (columns in bytes for an open file) *)
 function lsp_problems(L: Plua_State): Integer;
 var
   SL: TStringList;
@@ -1685,11 +1685,11 @@ begin
   Result := 0;
 end;
 
-{ lang.define(id, spec): adds (or replaces) a language.
+(* lang.define(id, spec): adds (or replaces) a language.
   spec: name, files (glob or list), first_line (regex), comment (line
   comment), block_comment ({open, close} or a list of them), folds (list
   of {begin, end}), build (command; $f = the file), errors (regex or list:
-  group 1 file, 2 line, 3 column). Other fields are kept for lang.get. }
+  group 1 file, 2 line, 3 column). Other fields are kept for lang.get. *)
 function lang_define(L: Plua_State): Integer;
 var
   Lg: TLanguage;
@@ -1885,7 +1885,7 @@ begin
   lua_remove(L, -2);
 end;
 
-{ lang.list() -> { {id=, name=, files={...}}, ... } in definition order }
+(* lang.list() -> { {id=, name=, files={...}}, ... } in definition order *)
 function lang_list(L: Plua_State): Integer;
 var
   I, J: Integer;
@@ -1921,10 +1921,10 @@ begin
 end;
 
 { buf.language([id]) -> language id (or nil), set_by_hand }
-{ buf.symbols([id]) -> the outline's symbols: { {name, kind, line,
+(* buf.symbols([id]) -> the outline's symbols: { {name, kind, line,
   end_line, depth, parent}, ... } in line order (parent: index or nil),
   and which parser found them ('tree-sitter', 'ctags', 'patterns', with
-  '+tags' when tags files added some, 'tags' or nil) }
+  '+tags' when tags files added some, 'tags' or nil) *)
 function buf_symbols(L: Plua_State): Integer;
 var
   B: TBuffer;
@@ -2122,8 +2122,8 @@ begin
   Result := 1;
 end;
 
-{ app.search_settings() -> {pattern, backward, regex, case, word,
-  translate_pattern, replacement}; app.search_settings{...} changes them }
+(* app.search_settings() -> {pattern, backward, regex, case, word,
+  translate_pattern, replacement}; app.search_settings{...} changes them *)
 function app_search_settings(L: Plua_State): Integer;
 begin
   if lua_type(L, 1) = LUA_TTABLE then
@@ -2171,7 +2171,7 @@ begin
   Result := 0;
 end;
 
-{ ed.sort_lines(l1, l2 [, {col=, len=, descending=, ignore_case=}]) }
+(* ed.sort_lines(l1, l2 [, {col=, len=, descending=, ignore_case=}]) *)
 function ed_sort_lines(L: Plua_State): Integer;
 var
   L1, L2: Int64;
@@ -2391,9 +2391,9 @@ begin
   if E.Signature <> '' then begin PushStr(L, E.Signature); lua_setfield(L, -2, 'signature'); end;
 end;
 
-{ app.tag_search(text[, max]) -> { {name, kind, file, line, ...}, ... } (the
+(* app.tag_search(text[, max]) -> { {name, kind, file, line, ...}, ... } (the
   best max, default 500, as the Go to Symbol dialog finds them), and how many
-  match in all }
+  match in all *)
 function app_tag_search(L: Plua_State): Integer;
 var
   A: TTagEntries;
@@ -2413,12 +2413,12 @@ begin
   Result := 2;
 end;
 
-{ app.tag_lookup(name) -> { {name, kind, file, line, ...}, ... }: the tags of
-  exactly that name, as goto_options (Ctrl+click) lists them }
-{ app.file_tags(file[, text]) -> the file's tags as otb makes them for an
+(* app.tag_lookup(name) -> { {name, kind, file, line, ...}, ... }: the tags of
+  exactly that name, as goto_options (Ctrl+click) lists them *)
+(* app.file_tags(file[, text]) -> the file's tags as otb makes them for an
   edited or saved file: {source = "tree-sitter" | "ctags", missing = a name
   tree-sitter lacked (then ctags was used), tags = {...}}; text: the file's
-  text (default: its buffer's, else the file's) }
+  text (default: its buffer's, else the file's) *)
 function app_file_tags(L: Plua_State): Integer;
 var
   FN, Text, Src, Missing: string;
@@ -3176,10 +3176,10 @@ begin
   Result := 1;
 end;
 
-{ Adds the entries at positions First.. of the table at absolute stack
+(* Adds the entries at positions First.. of the table at absolute stack
   index T to Parent (nil = the menu bar). An entry is "-" (separator),
   { caption, "command" } (an item), or { caption, entry, entry, ... }
-  (a submenu). }
+  (a submenu). *)
 procedure AddMenuEntries(L: Plua_State; T: Integer; Parent: TMenuItem;
   First: Integer; const Path: string);
 var
@@ -3269,7 +3269,7 @@ begin
   Result := 0;
 end;
 
-{ app.open_files{path, ...} (or one path) opens files as dropping them does }
+(* app.open_files{path, ...} (or one path) opens files as dropping them does *)
 function app_open_files(L: Plua_State): Integer;
 var
   I: Integer;
@@ -3410,8 +3410,8 @@ begin
   if C = clNone then Result := '' else Result := ColorStr(C);
 end;
 
-{ gutter.get() -> {enabled, line_numbers, marks, changes, separator, fold,
-  script, script_width, bg, fg, click_command, width} }
+(* gutter.get() -> {enabled, line_numbers, marks, changes, separator, fold,
+  script, script_width, bg, fg, click_command, width} *)
 function gutter_get(L: Plua_State): Integer;
 var
   O: TEditorOptions;
@@ -3437,7 +3437,7 @@ begin
   Result := 1;
 end;
 
-{ gutter.set{...}: the fields of gutter.get (but width) }
+(* gutter.set{...}: the fields of gutter.get (but width) *)
 function gutter_set(L: Plua_State): Integer;
 var
   O: ^TEditorOptions;
@@ -3461,7 +3461,7 @@ begin
   Result := 0;
 end;
 
-{ gutter.mark(line, text[, {fg=, bg=, hint=, group=, buf=}]) }
+(* gutter.mark(line, text[, {fg=, bg=, hint=, group=, buf=}]) *)
 function gutter_mark(L: Plua_State): Integer;
 var
   M: TGutterMark;
@@ -3505,7 +3505,7 @@ begin
   Result := 1;
 end;
 
-{ gutter.marks([group[, buf]]) -> { {line, text, fg, bg, hint, group}, ... } }
+(* gutter.marks([group[, buf]]) -> { {line, text, fg, bg, hint, group}, ... } *)
 function gutter_marks(L: Plua_State): Integer;
 var
   B: TBuffer;
@@ -4416,7 +4416,7 @@ begin
   Result := 1;
 end;
 
-{ project.items([dir]) -> { {name=, path=, dir=}, ... } as the pane lists them }
+(* project.items([dir]) -> { {name=, path=, dir=}, ... } as the pane lists them *)
 function project_items(L: Plua_State): Integer;
 var
   D: string;
@@ -4486,7 +4486,7 @@ begin
   Result := 0;
 end;
 
-{ app.dialog_commands() -> {cmd = dialog, ...} }
+(* app.dialog_commands() -> {cmd = dialog, ...} *)
 function app_dialog_commands(L: Plua_State): Integer;
 var
   I: Integer;
@@ -4539,8 +4539,8 @@ const
   OptKindNames: array[TOptKind] of string = ('bool', 'int', 'text', 'choice',
     'color', 'font', 'style');
 
-{ one setting as a table: {key, command, category, caption, help, kind,
-  choices, saved} (key or command) }
+(* one setting as a table: {key, command, category, caption, help, kind,
+  choices, saved} (key or command) *)
 procedure PushSetting(L: Plua_State; I: Integer);
 const
   SaveNames: array[TSettingSave] of string = ('settings.ini', 'self', 'colors.ini', 'fonts.ini');

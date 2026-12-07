@@ -93,6 +93,14 @@ implementation
 uses
   main, otbdlg, cmdmdi, bookmarks, asciidlg, tagindex, tagfirst, findpane, msgpane, plugins;
 
+{$PUSH}{$WARN SYMBOL_PLATFORM OFF}
+const
+  { FindFirst's attribute for a symbolic link (FPC marks faSymLink as
+    platform-specific) }
+  SymLinkAttr = faSymLink;
+{$POP}
+
+
 
 var
   RecentClosed: TStringList = nil;
@@ -1483,7 +1491,7 @@ var
         if (SR.Name = '.') or (SR.Name = '..') then Continue;
         if (SR.Attr and faDirectory) <> 0 then
         begin
-          if Recursive and (SR.Name[1] <> '.') and ((SR.Attr and faSymLink) = 0) then
+          if Recursive and (SR.Name[1] <> '.') and ((SR.Attr and SymLinkAttr) = 0) then
             Walk(IncludeTrailingPathDelimiter(D) + SR.Name);
         end
         else if MatchesMask(SR.Name, Mask) then
@@ -2462,7 +2470,7 @@ var
         if (SR.Name = '.') or (SR.Name = '..') then Continue;
         if (SR.Attr and faDirectory) <> 0 then
         begin
-          if Recursive and (SR.Name[1] <> '.') and ((SR.Attr and faSymLink) = 0) then
+          if Recursive and (SR.Name[1] <> '.') and ((SR.Attr and SymLinkAttr) = 0) then
             Collect(IncludeTrailingPathDelimiter(ADir) + SR.Name);
         end
         else if MatchesMask(SR.Name, Mask) then

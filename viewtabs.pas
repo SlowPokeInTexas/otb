@@ -123,7 +123,7 @@ type
     procedure SetActive(V: TPaneView);
     { the action buttons at the right of the first row }
     function AddAction(const ACaption, AHint: string; AOnClick: TNotifyEvent): Integer;
-    procedure SetAction(I: Integer; const ACaption, AHint: string; AVisible: Boolean = True);
+    procedure ChangeAction(I: Integer; const ACaption, AHint: string; AVisible: Boolean = True);
     { the caption, unseen count or colours changed }
     procedure Changed;
     { the ids of the closed views, comma separated (for the pane's state) }
@@ -182,7 +182,7 @@ type
     FView: TPaneView;
     procedure DoDblClick(Sender: TObject);
     procedure DoKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
-    procedure DoContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+    procedure ContentContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
     procedure MenuClick(Sender: TObject);
   public
     constructor CreateFor(AOwner: TComponent; V: TPaneView);
@@ -204,7 +204,7 @@ type
     procedure DoKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure DoExpanding(Sender: TObject; Node: TTreeNode; var AllowExpansion: Boolean);
     procedure DoDeletion(Sender: TObject; Node: TTreeNode);
-    procedure DoContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+    procedure ContentContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
     procedure MenuClick(Sender: TObject);
   public
     constructor CreateFor(AOwner: TComponent; V: TPaneView);
@@ -669,7 +669,7 @@ begin
   Changed;
 end;
 
-procedure TViewTabs.SetAction(I: Integer; const ACaption, AHint: string; AVisible: Boolean);
+procedure TViewTabs.ChangeAction(I: Integer; const ACaption, AHint: string; AVisible: Boolean);
 begin
   if (I < 0) or (I > High(FActions)) then Exit;
   FActions[I].Caption := ACaption;
@@ -989,7 +989,7 @@ begin
   {$ENDIF}
   OnDblClick := @DoDblClick;
   OnKeyDown := @DoKeyDown;
-  OnContextPopup := @DoContextPopup;
+  OnContextPopup := @ContentContextPopup;
 end;
 
 function TTextContent.CaretLine: Integer;
@@ -1014,7 +1014,7 @@ begin
   end;
 end;
 
-procedure TTextContent.DoContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+procedure TTextContent.ContentContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
 var
   P: TPoint;
 begin
@@ -1053,7 +1053,7 @@ begin
   OnKeyDown := @DoKeyDown;
   OnExpanding := @DoExpanding;
   OnDeletion := @DoDeletion;
-  OnContextPopup := @DoContextPopup;
+  OnContextPopup := @ContentContextPopup;
 end;
 
 function TTreeContent.AddItem(AParent: TTreeNode; const AText, AId, AHint: string;
@@ -1125,7 +1125,7 @@ begin
   Node.Data := nil;
 end;
 
-procedure TTreeContent.DoContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+procedure TTreeContent.ContentContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
 var
   N: TTreeNode;
   P: TPoint;

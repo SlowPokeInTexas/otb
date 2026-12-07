@@ -80,6 +80,14 @@ implementation
 uses
   Math, LazUTF8, main, edcore, buffers, commands, msgpane;
 
+{ the number a tree node's Data holds (small, never negative). Read through
+  PtrUInt: a pointer turned straight into a signed number draws a warning. }
+function NodeValue(N: TTreeNode): PtrInt; inline;
+begin
+  Result := PtrInt(PtrUInt(N.Data));
+end;
+
+
 { TFindSet }
 
 function TFindSet.FileCount: Integer;
@@ -333,7 +341,7 @@ var
 begin
   N := T.Selected;
   if (N = nil) or (N.Data = nil) then Exit;
-  GoHit(Current, PtrInt(N.Data) - 1);
+  GoHit(Current, NodeValue(N) - 1);
 end;
 
 procedure TFindView.TreeClick(Sender: TObject);

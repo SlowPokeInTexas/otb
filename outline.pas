@@ -300,6 +300,14 @@ uses
 { again: compiling the units above can reset it (a uses cycle) }
 {$WARN 5024 OFF}
 
+{ the number a tree node's Data holds (small, never negative). Read through
+  PtrUInt: a pointer turned straight into a signed number draws a warning. }
+function NodeValue(N: TTreeNode): PtrInt; inline;
+begin
+  Result := PtrInt(PtrUInt(N.Data));
+end;
+
+
 const
   DefaultHeight = 260;
   MinHeight = 60;
@@ -816,6 +824,7 @@ var
   N, I, J, K, P, G: Integer;
 begin
   if Sep = '' then Exit;
+  R := nil;
   SetLength(Map, Length(A));
   N := 0;
   for I := 0 to High(A) do
@@ -1686,7 +1695,7 @@ begin
   Result := '';
   while N <> nil do
   begin
-    D := PtrInt(N.Data);
+    D := NodeValue(N);
     // a file by its path (two files may have one name)
     if (D >= FileBase) and (D - FileBase < FFiles.Count) then
       Result := FFiles[D - FileBase] + #1 + Result
@@ -1751,7 +1760,7 @@ function TOutlineView.NodeIsActive(N: TTreeNode): Boolean;
 var
   D: PtrInt;
 begin
-  D := PtrInt(N.Data);
+  D := NodeValue(N);
   if D >= FileBase then Result := D - FileBase = FActive
   else if D >= TagBase then
     Result := (D - TagBase <= High(FTagNodes)) and (FTagNodes[D - TagBase].F = FActive)
@@ -1779,7 +1788,7 @@ begin
     Exit;
   end;
   if Stage <> cdPostPaint then Exit;
-  D := PtrInt(Node.Data);
+  D := NodeValue(Node);
   Txt := '';
   if D >= FileBase then
   begin
@@ -1975,9 +1984,9 @@ var
   Ch: TTreeNode;
 begin
   AllowExpansion := True;
-  D := PtrInt(Node.Data);
+  D := NodeValue(Node);
   Ch := Node.GetFirstChild;
-  if (D < FileBase) or (Ch = nil) or (PtrInt(Ch.Data) <> DummyData) then Exit;
+  if (D < FileBase) or (Ch = nil) or (NodeValue(Ch) <> DummyData) then Exit;
   FSyncing := True;
   FTree.Items.BeginUpdate;
   try
@@ -2013,7 +2022,7 @@ function TOutlineView.CompareNodes(Node1, Node2: TTreeNode): Integer;
   end;
 
 begin
-  if Fixed(PtrInt(Node1.Data)) or Fixed(PtrInt(Node2.Data)) then Exit(0);
+  if Fixed(NodeValue(Node1)) or Fixed(NodeValue(Node2)) then Exit(0);
   Result := UTF8CompareText(Node1.Text, Node2.Text);
 end;
 
@@ -2794,7 +2803,7 @@ begin
         else if FTree.Items.Count > 0 then
         begin
           N2 := FTree.Items.GetFirstNode;
-          while (N2 <> nil) and (PtrInt(N2.Data) >= FileBase) and N2.HasChildren do
+          while (N2 <> nil) and (NodeValue(N2) >= FileBase) and N2.HasChildren do
             N2 := N2.GetFirstChild;
           GoNode(N2, True);
         end;
@@ -3075,7 +3084,7 @@ var
   D: PtrInt;
 begin
   if (N = nil) or FSyncing then Exit;
-  D := PtrInt(N.Data);
+  D := NodeValue(N);
   if D >= FileBase then
   begin
     // a file: Enter or a double-click opens it; a click only selects
@@ -3168,7 +3177,7 @@ var
 begin
   if FSyncing then Exit;
   FClosedPaths.Add(NodeKey(Node));
-  D := PtrInt(Node.Data);
+  D := NodeValue(Node);
   if (D >= FileBase) and (D - FileBase < FFiles.Count) then
   begin
     I := FOpenFiles.IndexOf(FFiles[D - FileBase]);
@@ -3184,7 +3193,7 @@ begin
   if FSyncing then Exit;
   I := FClosedPaths.IndexOf(NodeKey(Node));
   if I >= 0 then FClosedPaths.Delete(I);
-  D := PtrInt(Node.Data);
+  D := NodeValue(Node);
   if (D >= FileBase) and (D - FileBase < FFiles.Count) and (D - FileBase <> FActive) then
     FOpenFiles.Add(FFiles[D - FileBase]);
 end;
@@ -3274,7 +3283,7 @@ begin
   if N = nil then Exit;
   AName := N.Text;
   ADepth := N.Level;
-  D := PtrInt(N.Data);
+  D := NodeValue(N);
   AInActive := not Multi or NodeIsActive(N);
   if D >= FileBase then
   begin
@@ -3327,7 +3336,7 @@ begin
   FSyncing := True;
   FTree.Selected := N;
   FSyncing := False;
-  if (PtrInt(N.Data) >= FileBase) and not Focus then
+  if (NodeValue(N) >= FileBase) and not Focus then
     N.Expanded := not N.Expanded   // a click on a file opens or closes it
   else
     GoNode(N, Focus);

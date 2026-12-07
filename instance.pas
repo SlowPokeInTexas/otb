@@ -187,8 +187,14 @@ end;
 function UnixAddress(const Path: string; out Addr: TUnixSockAddr; out Len: LongInt): Boolean;
 begin
   FillChar(Addr, SizeOf(Addr), 0);
+  Len := 0;
   Result := Length(Path) < SizeOf(Addr.path);
-  if Result then Str2UnixSockAddr(Path, Addr, Len);
+  if not Result then Exit;
+  // what Str2UnixSockAddr (deprecated) did: family, path, NUL
+  Addr.family := AF_UNIX;
+  if Path <> '' then Move(Path[1], Addr.path, Length(Path));
+  Addr.path[Length(Path)] := #0;
+  Len := SizeOf(Addr.family) + Length(Path) + 1;
 end;
 
 procedure SetTimeouts(Fd: cint; Ms: Integer);

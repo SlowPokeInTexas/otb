@@ -248,11 +248,11 @@ var
   V: TPaneView;
 begin
   if FCollapsed then
-    FStrip.SetAction(FActToggle, #$E2#$96#$B4, 'Open the message pane')     // ▴
+    FStrip.ChangeAction(FActToggle, #$E2#$96#$B4, 'Open the message pane')     // ▴
   else
-    FStrip.SetAction(FActToggle, #$E2#$96#$BE, 'Collapse the message pane'); // ▾
+    FStrip.ChangeAction(FActToggle, #$E2#$96#$BE, 'Collapse the message pane'); // ▾
   V := FStrip.Active;
-  FStrip.SetAction(FActClear, 'Clear', 'Clear this tab', (V <> nil) and (V.Kind <> vkTree));
+  FStrip.ChangeAction(FActClear, 'Clear', 'Clear this tab', (V <> nil) and (V.Kind <> vkTree));
 end;
 
 procedure TMessagePane.ViewShown(V: TPaneView; AShown: Boolean);

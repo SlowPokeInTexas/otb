@@ -144,7 +144,7 @@ type
     procedure Point;
     procedure BackSpace;
     procedure DoOp(AOp: TCalcOp);
-    procedure Equals;
+    procedure Evaluate;   // the = key (Equals would hide TObject.Equals)
     procedure Negate;
     procedure NotOp;
     procedure ClearEntry;
@@ -414,7 +414,7 @@ begin
   JustOp := True;
 end;
 
-procedure TCalcDlg.Equals;
+procedure TCalcDlg.Evaluate;
 var
   V, R: Extended;
 begin
@@ -544,7 +544,7 @@ begin
     kSign: Negate;
     kCE: ClearEntry;
     kClear: ClearAll;
-    kEquals: Equals;
+    kEquals: Evaluate;
     kNot: NotOp;
     kBack: BackSpace;
     kMin:

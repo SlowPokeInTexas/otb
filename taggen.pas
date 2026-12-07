@@ -104,6 +104,14 @@ uses
 { again: compiling the units above can reset it (a uses cycle) }
 {$WARN 5024 OFF}
 
+{$PUSH}{$WARN SYMBOL_PLATFORM OFF}
+const
+  { FindFirst's attribute for a symbolic link (FPC marks faSymLink as
+    platform-specific) }
+  SymLinkAttr = faSymLink;
+{$POP}
+
+
 const
   // line numbers, whole kind names, signatures and end lines
   TagFields = ' --fields=+nKSe --exclude=' + ContextDirName + ' ';
@@ -941,21 +949,21 @@ var
 begin
   if FStop then Exit;
   P := IncludeTrailingPathDelimiter(Dir);
-  if FindFirst(P + AllFilesMask, faAnyFile {$IFDEF UNIX}or faSymLink{$ENDIF}, SR) = 0 then
+  if FindFirst(P + AllFilesMask, faAnyFile {$IFDEF UNIX}or SymLinkAttr{$ENDIF}, SR) = 0 then
   try
     repeat
       if (SR.Name = '') or (SR.Name[1] = '.') then Continue;
       if (SR.Attr and faDirectory) <> 0 then
       begin
-        if (SR.Attr and faSymLink) = 0 then WalkChanged(P + SR.Name, Since, List);
+        if (SR.Attr and SymLinkAttr) = 0 then WalkChanged(P + SR.Name, Since, List);
       end
-      else if ((SR.Attr and faSymLink) <> 0) and DirectoryExists(P + SR.Name) then
+      else if ((SR.Attr and SymLinkAttr) <> 0) and DirectoryExists(P + SR.Name) then
         Continue   // a link to a directory: not followed
       else
       begin
         X := ' ' + LowerCase(ExtractFileExt(SR.Name)) + ' ';
         if (X <> '  ') and (Pos(X, SkipExts) > 0) then Continue;
-        if DateTimeToUnix(FileDateToDateTime(SR.Time)) > Since then List.Add(P + SR.Name);
+        if DateTimeToUnix(SR.TimeStamp) > Since then List.Add(P + SR.Name);
       end;
     until (FindNext(SR) <> 0) or FStop;
   finally

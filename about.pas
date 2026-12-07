@@ -38,7 +38,9 @@ const
   { the OTB_GIT environment variable at compile time (git describe); ''
     otherwise. A typed constant: as a plain one the compiler drops one branch
     of every test on it and warns that it is unreachable. }
+  {$PUSH}{$WARN 2054 OFF}  // OTB_GIT is not set in a plain build: ''
   BuildCommit: string = {$I %OTB_GIT%};
+  {$POP}
   FpcVersion = {$I %FPCVERSION%};
   Target = {$I %FPCTARGETCPU%} + '-' + {$I %FPCTARGETOS%};
 

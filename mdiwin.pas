@@ -352,15 +352,15 @@ begin
   R := FDragBounds;
   if FDragMode = 16 then
   begin
-    OffsetRect(R, DX, DY);
+    Types.OffsetRect(R, DX, DY);
     // keep the caption reachable
     if Parent <> nil then
     begin
-      if R.Top < 0 then OffsetRect(R, 0, -R.Top);
+      if R.Top < 0 then Types.OffsetRect(R, 0, -R.Top);
       if R.Top > Parent.ClientHeight - CaptionHeight then
-        OffsetRect(R, 0, Parent.ClientHeight - CaptionHeight - R.Top);
-      if R.Right < 40 then OffsetRect(R, 40 - R.Right, 0);
-      if R.Left > Parent.ClientWidth - 40 then OffsetRect(R, Parent.ClientWidth - 40 - R.Left, 0);
+        Types.OffsetRect(R, 0, Parent.ClientHeight - CaptionHeight - R.Top);
+      if R.Right < 40 then Types.OffsetRect(R, 40 - R.Right, 0);
+      if R.Left > Parent.ClientWidth - 40 then Types.OffsetRect(R, Parent.ClientWidth - 40 - R.Left, 0);
     end;
   end
   else

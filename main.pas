@@ -1223,6 +1223,7 @@ var
   I, N: Integer;
   F: TEditorFrame;
 begin
+  Result := nil;
   SetLength(Result, Frames.Count);
   N := 0;
   for I := 0 to Frames.Count - 1 do

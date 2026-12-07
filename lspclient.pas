@@ -72,7 +72,7 @@ type
     FOnServerRequest: TLspServerRequestEvent;
     FOnLog: TLspLogEvent;
     procedure Send(Msg: TJSONObject);
-    procedure Dispatch(const Text: string);
+    procedure HandleMessage(const Text: string);
     procedure QueueMessage(const Text: string);
     procedure QueueLog(const Line: string);
     procedure ReaderDone;
@@ -362,7 +362,7 @@ begin
   Result := Length(FPending);
 end;
 
-procedure TLspServer.Dispatch(const Text: string);
+procedure TLspServer.HandleMessage(const Text: string);
 var
   D: TJSONData;
   M: TJSONObject;
@@ -453,7 +453,7 @@ begin
     end;
     if Assigned(FOnLog) then
       for I := 0 to Logs.Count - 1 do FOnLog(Self, Logs[I]);
-    for I := 0 to Msgs.Count - 1 do Dispatch(Msgs[I]);
+    for I := 0 to Msgs.Count - 1 do HandleMessage(Msgs[I]);
     if Gone and (FState in [lsStarting, lsReady]) then
     begin
       if FState = lsStarting then FError := Name + ' exited while starting'

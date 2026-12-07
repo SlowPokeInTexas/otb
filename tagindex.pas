@@ -1016,7 +1016,7 @@ begin
       Cache[K].Index := FIndex;
       Cache[K].Size := FileSizeUtf8(FFileName);
       Cache[K].Age := FileAgeUTF8(FFileName);
-      Cache[K].Stamp := TTagIndex(FIndex).FStamp;
+      Cache[K].Stamp := (FIndex as TTagIndex).FStamp;
       // the stamp is read again, not judged by the file's size and age
       for I := High(Stamps) downto 0 do
         if Stamps[I].FileName = FFileName then Delete(Stamps, I, 1);
