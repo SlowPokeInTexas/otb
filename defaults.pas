@@ -279,6 +279,8 @@ const
     '  Re&format Paragraph|reformat_paragraph'#10 +
     '  &Justify Paragraph|justify_paragraph'#10 +
     '  U&njustify Paragraph|unjustify_paragraph'#10 +
+    'Project'#10 +
+    '  C/C++ &Include Directories...|include_dirs'#10 +
     'Macro'#10 +
     '  &Run...|run_command_dialog'#10 +
     '  &Load...|load_macro'#10 +

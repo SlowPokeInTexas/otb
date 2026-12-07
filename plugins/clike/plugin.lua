@@ -67,7 +67,7 @@ local function concat(...)
 end
 
 return {
-  version = "1.4",
+  version = "1.5",
   description = "C, C++, C#, Java, JavaScript, TypeScript, Go, Rust, Swift, Kotlin, PHP, CSS, JSON",
   api = 1,
   activate = function(ctx)
@@ -112,8 +112,12 @@ return {
       -- compile_commands.json files in the root and its subdirectories
       { command = "clice", args = { "serve" },
         root_markers = { "clice.toml", ".clice", "compile_commands.json", "CMakeLists.txt", ".git" } },
+      -- include_dirs: the project's include directories (Project > C/C++
+      -- Include Directories) as -I flags in clangd's fallbackFlags, used for
+      -- files no compile_commands.json or compile_flags.txt covers
       { command = "clangd", args = { "--background-index" },
-        root_markers = { "compile_commands.json", "compile_flags.txt", ".clangd", ".git" } },
+        root_markers = { "compile_commands.json", "compile_flags.txt", ".clangd", ".git" },
+        include_dirs = "fallbackFlags" },
     }
     local ts_server = {
       { command = "typescript-language-server", args = { "--stdio" },

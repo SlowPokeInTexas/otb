@@ -432,13 +432,19 @@ less use there than on Linux.
   `build.cmd` uses a 64-bit gcc from the PATH if there is one (it skips
   the old 32-bit gcc that FPC's installer puts there), else Visual Studio,
   setting up its x64 environment itself. `CC=cl` or `CC=gcc` picks one.
+- **For the installer (`build.cmd dist`)**: the **.NET SDK** (`winget
+  install Microsoft.DotNet.SDK.10`, or any current one). WiX, which builds
+  the `.msi`, is a local .NET tool pinned in `dotnet-tools.json`; the build
+  fetches it (`dotnet tool restore`) the first time. It is pinned to WiX 5:
+  WiX 7 builds only after its Open Source Maintenance Fee EULA is accepted.
 
 **Building:**
 
 ```bat
 build.cmd                  rem otb.exe and its DLLs, in the repository
 build.cmd clean            rem rebuild every unit (lazbuild -B)
-build.cmd dist             rem then dist\otb-<version>-win64.zip (+ .sha256)
+build.cmd dist             rem then dist\otb-<version>-x64.msi (+ .sha256)
+build.cmd dist zip         rem and dist\otb-<version>-win64.zip (+ .sha256)
 build.cmd no-treesitter    rem skip the grammars
 ```
 
@@ -461,10 +467,23 @@ needed):
 `cl` it lists the exports in a `.def` file, since tree-sitter and SQLite
 mark none.
 
-**The zip** (`tools/make-windows-zip.sh`, run by `build.cmd dist`) holds
-one folder, `otb-<version>-win64\`, laid out like a build tree: unzip it
-anywhere and run `otb.exe`. `otb.exe` in it is stripped
-(fpcupdeluxe's `x86_64-win64-strip`): about 7 MB instead of 65 MB.
+**The installer** (`tools/make-windows-dist.sh`, run by `build.cmd dist`;
+the WiX source is `tools/otb.wxs`) is what a release ships. It installs
+for all users into `C:\Program Files\otb`, laid out like a build tree
+(`otb.exe`, its DLLs, `plugins\` with the grammars, `scripts\`,
+`licenses\`), adds a Start menu shortcut and puts the folder on the system
+PATH, so that `otb` works in a new terminal. A newer version replaces an
+older one in place; uninstalling (Settings > Apps) removes all of it.
+Windows Installer compares only three fields of a version, so otb's
+`a.b.c.d` goes in as `a.b.(c*1000+d)`: 0.0.1.16 is 0.0.1016. The installer
+is not signed, so SmartScreen may ask before running it.
+
+**The zip** (`build.cmd dist zip`) holds the same files in one folder,
+`otb-<version>-win64\`: unzip it anywhere and run `otb.exe`.
+
+In both, `otb.exe` is stripped (fpcupdeluxe's `x86_64-win64-strip`):
+about 7 MB instead of 65 MB. Before packing, the script checks that every
+`.exe` and `.dll` imports only Windows' own DLLs or ones packed beside it.
 
 - **Not ported:** `tools/bump-version.sh` is a bash script (it works from
   Git Bash). The `shell` command looks for Linux terminals.

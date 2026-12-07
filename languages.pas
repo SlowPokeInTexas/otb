@@ -35,6 +35,10 @@ type
     LanguageId: string;             // LSP languageId ('' = the language's id)
     InitOptions: string;            // JSON ('' = none)
     Settings: string;               // JSON, for workspace/configuration ('' = none)
+    { the project's include directories (includes.pas) go to the server as
+      -I flags in this initializationOptions key ('' = not at all), e.g.
+      clangd's fallbackFlags }
+    IncludeOption: string;
   end;
 
   TLanguage = class

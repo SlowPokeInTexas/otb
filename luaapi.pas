@@ -34,7 +34,7 @@ uses
   Classes, SysUtils, Math, Graphics, Dialogs, Clipbrd, StrUtils, LazFileUtils,
   SynEdit, SynEditTypes, SynEditKeyCmds, SynEditHighlighter, Menus, lua54, main, editorframe, buffers,
   winlayout, mdiwin, keynames, largefile, menubar, edcore, commands, cmdbrief, cmdextra, cmdtools,
-  keymaps, folding, cmdfold, context, languages, syntax, projpane, gutter, msgpane, outline, treesitter, appearance, lsp, bookmarks, filewatch, openfiles, tagindex, taggen, calcdlg, about, diagnostics, options, settings, tagfirst, tagfresh, viewtabs, viewcmds, Forms, ComCtrls
+  keymaps, folding, cmdfold, context, languages, syntax, projpane, gutter, msgpane, outline, treesitter, appearance, lsp, bookmarks, filewatch, openfiles, tagindex, taggen, calcdlg, about, diagnostics, options, settings, tagfirst, tagfresh, viewtabs, viewcmds, includes, Forms, ComCtrls
   {$IF laz_fullversion >= 4990000}, LazEditTextAttributes{$ENDIF};
 
 { again: compiling the units above can reset it (a uses cycle) }
@@ -1585,7 +1585,9 @@ begin
   lua_pop(L, 1);
 end;
 
-(* one server spec: {command=, args=, root_markers=, language_id=, init_options=, settings=} *)
+(* one server spec: {command=, args=, root_markers=, language_id=, init_options=, settings=,
+  include_dirs=} (include_dirs: the init_options key that gets the project's
+  include directories as -I flags, e.g. "fallbackFlags" for clangd) *)
 function ReadLspConfig(L: Plua_State; I: Integer): TLspConfig;
 var
   S: TStringArray;
@@ -1603,10 +1605,35 @@ begin
   SetLength(Result.RootMarkers, Length(S));
   for K := 0 to High(S) do Result.RootMarkers[K] := S[K];
   Result.LanguageId := TableStr(L, I, 'language_id', '');
+  Result.IncludeOption := TableStr(L, I, 'include_dirs', '');
   if lua_getfield(L, I, 'init_options') <> LUA_TNIL then Result.InitOptions := LuaToJson(L, -1);
   lua_pop(L, 1);
   if lua_getfield(L, I, 'settings') <> LUA_TNIL then Result.Settings := LuaToJson(L, -1);
   lua_pop(L, 1);
+end;
+
+(* lsp.include_dirs([root]) -> root, { dir, ... }: the project's include
+  directories in use, absolute (Project > C/C++ Include Directories); root
+  defaults to the current file's project. With nothing stored yet the
+  project is scanned for header directories, and that is saved. *)
+function lsp_include_dirs(L: Plua_State): Integer;
+var
+  Root: string;
+  D: TStringArray;
+  I: Integer;
+begin
+  Root := OptStr(L, 1, '');
+  if Root = '' then Root := LspIncludeRoot;
+  Root := ExcludeTrailingPathDelimiter(ExpandFileName(Root));
+  D := ProjectIncludeDirs(Root);
+  PushStr(L, Root);
+  lua_createtable(L, Length(D), 0);
+  for I := 0 to High(D) do
+  begin
+    PushStr(L, D[I]);
+    lua_rawseti(L, -2, I + 1);
+  end;
+  Result := 2;
 end;
 
 (* lsp.status() -> { "gopls: ready, /path, 2 file(s)", ... } *)
@@ -4743,6 +4770,7 @@ begin
   H.RegisterFunc('lang', 'syntax_tree', @lang_syntax_tree);
   H.RegisterFunc('lang', 'treesitter', @lang_treesitter);
   H.RegisterFunc('lsp', 'status', @lsp_status);
+  H.RegisterFunc('lsp', 'include_dirs', @lsp_include_dirs);
   H.RegisterFunc('lsp', 'wait', @lsp_wait);
   H.RegisterFunc('lsp', 'restart', @lsp_restart);
   H.RegisterFunc('lsp', 'problems', @lsp_problems);

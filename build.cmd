@@ -1,9 +1,11 @@
 @echo off
-rem Builds otb for 64-bit Windows (x86_64-win64), and optionally a zip of it.
+rem Builds otb for 64-bit Windows (x86_64-win64), and optionally its installer.
 rem
 rem   build.cmd                   build otb.exe and the DLLs beside it
 rem   build.cmd clean             rebuild every unit (lazbuild -B)
-rem   build.cmd dist              build, then dist\otb-<version>-win64.zip
+rem   build.cmd dist              build, then the installer
+rem                               dist\otb-<version>-x64.msi (WiX, see below)
+rem   build.cmd dist zip          the same, and dist\otb-<version>-win64.zip
 rem   build.cmd no-treesitter     skip the tree-sitter grammars
 rem   (the words combine: build.cmd clean dist)
 rem
@@ -15,6 +17,8 @@ rem   - Git for Windows (bash, git, curl, tar), for the scripts in tools\.
 rem   - A 64-bit C compiler: MinGW gcc on the PATH (MSYS2), or Visual Studio's
 rem     C++ tools (found with vswhere; their x64 environment is set up here).
 rem     CC=gcc or CC=cl picks one.
+rem   - for dist: the .NET SDK (dotnet), which fetches WiX 5, the installer
+rem     builder, as the local tool dotnet-tools.json names.
 rem It builds sqlite3.dll, lua54.dll (Lua 5.4 source from lua.org) and
 rem tree-sitter.dll plus plugins\*\grammars\*.dll, then otb.exe.
 setlocal enabledelayedexpansion
@@ -22,13 +26,15 @@ cd /d "%~dp0"
 
 set "CLEAN="
 set "DIST="
+set "ZIP="
 set "TS=1"
 for %%A in (%*) do (
   if /i "%%~A"=="clean" (set "CLEAN=-B"
   ) else if /i "%%~A"=="dist" (set "DIST=1"
+  ) else if /i "%%~A"=="zip" (set "ZIP=zip"
   ) else if /i "%%~A"=="no-treesitter" (set "TS="
   ) else (
-    echo build.cmd: unknown option %%~A ^(clean, dist, no-treesitter^)
+    echo build.cmd: unknown option %%~A ^(clean, dist, zip, no-treesitter^)
     exit /b 2
   )
 )
@@ -140,7 +146,7 @@ findstr /c:"lines compiled" lazbuild.log
 echo ==^> Built otb.exe. Help ^> About shows how it was built.
 
 if defined DIST (
-  "%BASH%" tools/make-windows-zip.sh
+  "%BASH%" tools/make-windows-dist.sh %ZIP%
   if errorlevel 1 exit /b 1
 )
 endlocal

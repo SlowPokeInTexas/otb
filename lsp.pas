@@ -49,6 +49,13 @@ procedure LspStatus(List: TStrings);
 { runs the event loop until no server is starting and no request is
   waiting, or Ms pass; True if everything settled (for scripts and tests) }
 function LspWait(Ms: Integer): Boolean;
+{ the project whose include directories apply to the current file: the root
+  its language server (one that takes them) would have; else the project
+  pane's folder, else the directory otb started in }
+function LspIncludeRoot: string;
+{ stops the servers of project Root that take include directories; they
+  start again (with the new ones) for the open files. Returns how many. }
+function LspRestartIncludes(const Root: string): Integer;
 
 implementation
 
@@ -56,7 +63,8 @@ uses
   Math, StrUtils, LazUTF8, LazFileUtils, Forms, Controls, ExtCtrls, Menus,
   fpjson, jsonparser, SynEdit, extdeps,
   lspclient, flashmark, buffers, languages, editorframe, edcore, commands, cmdextra,
-  msgpane, projpane, cmdbrief, cmdtools, tagindex, tagdlg, diagnostics, main;
+  msgpane, projpane, cmdbrief, cmdtools, tagindex, tagdlg, diagnostics, includes,
+  includedlg, context, main;
 
 type
   TLspDoc = class
@@ -77,6 +85,7 @@ type
     Key: string;              // command + root
     Settings: TJSONData;      // for workspace/configuration (nil: none)
     InitOptions: string;
+    IncludeOption: string;    // the init option that got the project's include dirs
     Caps: TJSONObject;        // the server's capabilities (after initialize)
     Utf8: Boolean;            // positions count bytes (else UTF-16 units)
     SyncKind: Integer;        // textDocumentSync: 0 none, 1 full, 2 incremental
@@ -354,6 +363,36 @@ begin
   Result := nil;
 end;
 
+{ the init options D (nil: none yet) with the project's include directories
+  added to its array Key as -I flags (after any the plugin gave) }
+function WithIncludeDirs(D: TJSONData; const Key, Root: string): TJSONData;
+var
+  Dirs: TStringArray;
+  O: TJSONObject;
+  A: TJSONArray;
+  I: Integer;
+begin
+  Result := D;
+  Dirs := ProjectIncludeDirs(Root);
+  if Length(Dirs) = 0 then Exit;
+  if (Result = nil) or not (Result is TJSONObject) then
+  begin
+    Result.Free;
+    Result := TJSONObject.Create;
+  end;
+  O := TJSONObject(Result);
+  I := O.IndexOfName(Key);
+  if (I >= 0) and (O.Items[I] is TJSONArray) then A := TJSONArray(O.Items[I])
+  else
+  begin
+    if I >= 0 then O.Delete(I);
+    A := TJSONArray.Create;
+    O.Add(Key, A);
+  end;
+  for I := 0 to High(Dirs) do A.Add('-I' + Dirs[I]);
+  ToMessages(Format('Include directories for %s: %d (%s)', [Root, Length(Dirs), IncludesFile(Root)]));
+end;
+
 function StartSession(const Cfg: TLspConfig; const Root, Key: string): TLspSession;
 var
   P, Caps, TD, Sync, W, G, F: TJSONObject;
@@ -364,6 +403,7 @@ begin
   Result := TLspSession.Create(Cfg.Command, Cfg.Args, Root);
   Result.Key := Key;
   Result.InitOptions := Cfg.InitOptions;
+  Result.IncludeOption := Cfg.IncludeOption;
   Result.Settings := JsonOrNil(Cfg.Settings);
   Result.OnNotification := @Manager.Notification;
   Result.OnServerRequest := @Manager.ServerRequest;
@@ -393,6 +433,7 @@ begin
   A.Add(F);
   P.Add('workspaceFolders', A);
   D := JsonOrNil(Cfg.InitOptions);
+  if Cfg.IncludeOption <> '' then D := WithIncludeDirs(D, Cfg.IncludeOption, Root);
   if D <> nil then P.Add('initializationOptions', D);
 
   Caps := TJSONObject.Create;
@@ -1467,6 +1508,49 @@ procedure LspRestart;
 begin
   StopAll;
   ClearServerDiagnostics('');   // they come again from the new servers
+end;
+
+function LspIncludeRoot: string;
+var
+  F: TEditorFrame;
+  B: TBuffer;
+  Lang: TLanguage;
+  I: Integer;
+begin
+  F := MainForm.ActiveFrame;
+  B := nil;
+  if F <> nil then B := F.Buffer;
+  if (B <> nil) and (B.FileName <> '') and (B.Language <> nil) then
+  begin
+    Lang := B.Language;
+    for I := 0 to High(Lang.Lsp) do
+      if Lang.Lsp[I].IncludeOption <> '' then
+        Exit(FindRoot(B.FileName, Lang.Lsp[I].RootMarkers));
+  end;
+  if (ProjectPane <> nil) and (ProjectPane.Root <> '') then
+    Result := ExcludeTrailingPathDelimiter(ProjectPane.Root)
+  else
+    Result := ExcludeTrailingPathDelimiter(context.SessionDir);
+end;
+
+function LspRestartIncludes(const Root: string): Integer;
+var
+  I: Integer;
+  S: TLspSession;
+begin
+  Result := 0;
+  for I := Sessions.Count - 1 downto 0 do
+  begin
+    S := TLspSession(Sessions[I]);
+    if (S.IncludeOption = '') or not SameFileName(ExcludeTrailingPathDelimiter(S.Root),
+      ExcludeTrailingPathDelimiter(Root)) then Continue;
+    ClearServerDiagnostics(S.Key);   // they come again from the new server
+    if HasPending and (Pending.Session = S) then HasPending := False;
+    S.Stop;
+    S.Free;
+    Sessions.Delete(I);
+    Inc(Result);
+  end;
 end;
 
 procedure LspStatus(List: TStrings);

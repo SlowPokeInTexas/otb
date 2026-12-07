@@ -58,6 +58,8 @@ least to spare people the painful build process.
 | `options.pas` | The options by name (`app.option` and the Settings dialog both use it) |
 | `settings.pas` | The Settings dialog: category tree, search, `settings.ini`; the Lua `settings` table |
 | `diagnostics.pas` | Problems from language servers: underlines, gutter marks, hover tooltips, next / previous / list |
+| `includes.pas` | A project's C/C++ include directories (`.otb/includes`): scanned for header directories, given to clangd as `-I` flags |
+| `includedlg.pas` | Project > C/C++ Include Directories: the dialog that edits them |
 | `welcome.pas` | The Brief keys guide (first start, and Help > Brief Keys Guide) |
 | `extdeps.pas` | External programs (ctags, terminal, git, language servers): finding them, how to install them here, telling the user once (Help > External Programs) |
 | `build.sh` / `build.cmd` | Build scripts for Linux (Fedora- or Debian-based) and Windows (untested); see BUILDING.md |
@@ -162,6 +164,7 @@ commands have no menu.
 | `tools/lua2inc.go` | Go (`go run tools/lua2inc.go`) | after editing `pluginloader.lua`  |
 | `tools/lua2inc.py` | Python 3 | the same, if you prefer Python (both write the same `pluginloader.inc`)  |
 | `tools/licenses2inc.py` | Python 3 | after changing `licenses/` (a package, its version or its license text) or the pinned tree-sitter versions |
+| `tools/make-windows-dist.sh` (`tools/otb.wxs`) | Git Bash, the .NET SDK (WiX 5 comes as the local tool in `dotnet-tools.json`) | `build.cmd dist`: the Windows installer `dist/otb-<version>-x64.msi` (with `zip`, also a zip) |
 
 `tools/build-treesitter.sh` checks for `git` and the compiler before it
 starts, and needs network access the first time (to GitHub).
@@ -290,7 +293,7 @@ Edit, Search, View, Text, Project, Macro, Tools, Window, Tags, Vcs, Help), but
 will be evolving from that somewhat. Each item names a command, so choosing
 it is the same as pressing the key bound to that command, and the
 key shown next to an item is whatever key is currently bound to it. The few
-items with no command yet (View panes, Project, FTP, printing, spell check,
+items with no command yet (View panes, FTP, printing, spell check,
 templates, code formatter, add-on packages and similar) say so on the
 message line.
 
@@ -1273,12 +1276,44 @@ open file, where its edits have moved them). Some servers hold back part
 of their checks while a file has errors: gopls, for one, runs its
 analyses (`printf` and the like) only once the file type-checks.
 
+### C and C++ include directories
+
+clangd finds a project's headers from its `compile_commands.json` or
+`compile_flags.txt`. For a project with neither, otb gives it include
+directories: **Project > C/C++ Include Directories** (`include_dirs`) lists
+the current project's, to tick and untick, add to (**Add...**), take off
+(**Remove**) or scan again (**Rescan**). OK saves them and restarts clangd
+for that project. The project is the root clangd gets: the nearest
+directory above the file with `compile_commands.json`,
+`compile_flags.txt`, `.clangd` or `.git`.
+
+The first time, the list is every directory under the project that holds
+a header (`*.h`, `*.hh`, `*.hpp`, `*.hxx`), hidden ones (`.git`, `.otb`)
+left out; it is kept in `<project>/.otb/includes`, one directory a line
+(relative to the project, or absolute), and a later start reads it rather
+than scanning again. An unticked directory is kept as `-dir`, so Rescan
+leaves it off; a removed one comes back on Rescan. clangd gets the ticked
+ones as `-I` flags in its `fallbackFlags`, which it uses only for files no
+compile database covers.
+
+A large tree has many header directories (the Linux kernel: over 3,000),
+and headers of the same name in several of them (`internal.h`) then resolve
+to whichever comes first. There, untick all and tick the few that the code
+includes from (`include`, `arch/x86/include`), or give clangd a real
+`compile_commands.json`.
+
+From Lua, `lsp.include_dirs([root])` returns the project root and its
+include directories in use (absolute), scanning and saving them the first
+time.
+
 
 **Configuring.** `lsp` in `lang.define` is a server table or a list of
 them; each takes `command`, `args`, `root_markers` (default `.git`),
 `language_id` (the LSP language id, when it differs from otb's),
 `init_options` and `settings` (any Lua tables, sent as JSON: settings
-answer the server's `workspace/configuration` requests). From `init.lua`,
+answer the server's `workspace/configuration` requests), and
+`include_dirs`: the `init_options` key that gets the project's include
+directories as `-I` flags (`"fallbackFlags"` for clangd; see above). From `init.lua`,
 to change an existing language:
 
 ```lua

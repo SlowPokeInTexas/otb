@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Windows installer: dist\otb-<version>-x64.msi, built by
+  tools/make-windows-dist.sh (build.cmd dist) with WiX 5 (the local dotnet
+  tool in dotnet-tools.json).
+
+  Variables (wix build -d):
+    Version     otb's version, a.b.c.d (shown to the user)
+    MsiVersion  the same for Windows Installer, which compares only three
+                fields: a.b.(c*1000+d), so every build is an upgrade
+    SourceDir   the staged folder (otb.exe, its DLLs, plugins\, ...)
+    Icon        otb.ico
+
+  Installs for all users into Program Files\otb, the same layout as a build
+  tree (otb finds plugins\ beside otb.exe), with a Start menu shortcut and
+  the folder on the system PATH (so "otb" works in a terminal). A newer
+  version replaces an older one; uninstalling removes all three.
+
+  UpgradeCode ties every version together: never change it.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="otb" Manufacturer="otb" Version="$(var.MsiVersion)"
+           UpgradeCode="C8916211-FAE0-4352-9B6E-49E36F6A068D"
+           Scope="perMachine" Compressed="yes" Language="1033">
+    <SummaryInformation Description="otb $(var.Version): a Brief-style text editor" Manufacturer="otb" />
+
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of otb is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="otb.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="otb.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/SlowPokeInTexas/otb" />
+    <Property Id="ARPCOMMENTS" Value="otb $(var.Version)" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="otb">
+        <!-- everything staged, subfolders and all -->
+        <Files Include="$(var.SourceDir)\**" />
+
+        <!-- the folder on the system PATH, taken off again on uninstall -->
+        <Component Id="OnPath">
+          <Environment Id="PathEntry" Name="PATH" Value="[INSTALLFOLDER]"
+                       Part="last" Action="set" System="yes" Permanent="no" />
+          <RegistryValue Root="HKLM" Key="Software\otb" Name="InstallDir"
+                         Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu">
+        <Shortcut Id="OtbShortcut" Name="otb" Description="A Brief-style text editor"
+                  Target="[INSTALLFOLDER]otb.exe" WorkingDirectory="INSTALLFOLDER" Icon="otb.ico" />
+        <RegistryValue Root="HKLM" Key="Software\otb" Name="StartMenuShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+  </Package>
+</Wix>
