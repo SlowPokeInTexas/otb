@@ -13,6 +13,7 @@ backup/*
 ideas/
 .otb/
 localdeploy.sh
+localdeploy.cmd
 # SQLite: compiled by tools/build-sqlite.sh (build.sh / build.cmd)
 third_party/sqlite/obj/
 sqlite3.dll

@@ -5,8 +5,10 @@
 # The zip holds one folder, otb-<version>-win64\, laid out like a build
 # tree, which is where otb looks for its plugins:
 #   otb.exe (stripped of debug information), sqlite3.dll, lua54.dll,
-#   tree-sitter.dll, plugins\ (with grammars\*.dll), scripts\, licenses\,
-#   README.md, BUILDING.md
+#   tree-sitter.dll (and any other .exe or .dll beside otb.exe), plugins\
+#   (with grammars\*.dll), scripts\, licenses\, README.md, BUILDING.md
+# It stops if a packed .exe or .dll imports a DLL that is neither packed
+# nor part of Windows.
 #
 # Needs: the Windows tar.exe (bsdtar, which writes zips; Windows 10 and
 # later), and a strip for x86_64-win64 (STRIP=..., else fpcupdeluxe's
@@ -24,10 +26,11 @@ die() { printf 'make-windows-zip: %s\n' "$*" >&2; exit 1; }
 VERSION=$(sed -n "s/^OtbVersion = '\(.*\)';\r*$/\1/p" version.inc)
 [ -n "$VERSION" ] || die "no version in version.inc"
 
-for f in otb.exe sqlite3.dll lua54.dll; do
-  [ -f "$f" ] || die "no $f: build first (build.cmd)"
+# a release needs all of these; every other .exe and .dll beside otb.exe
+# goes in too
+for f in otb.exe sqlite3.dll lua54.dll tree-sitter.dll; do
+  [ -f "$f" ] || die "no $f: build first (build.cmd, without no-treesitter)"
 done
-[ -f tree-sitter.dll ] || warn "no tree-sitter.dll: the outline will use ctags or patterns"
 
 NAME="otb-$VERSION-win64"
 STAGE="$ROOT/build/win64"
@@ -36,8 +39,7 @@ rm -rf "$STAGE"
 mkdir -p "$APP"
 
 say "Staging $NAME"
-cp otb.exe sqlite3.dll lua54.dll "$APP/"
-[ -f tree-sitter.dll ] && cp tree-sitter.dll "$APP/"
+cp ./*.exe ./*.dll "$APP/"
 # plugins with their grammars, but not the grammars' Linux .so files
 cp -r plugins "$APP/plugins"
 find "$APP/plugins" \( -name '*.so' -o -name '*.dylib' \) -delete
@@ -57,6 +59,42 @@ if [ -n "$STRIP" ]; then
   "$STRIP" "$APP/otb.exe"
 else
   warn "no strip for x86_64-win64: otb.exe keeps its debug information"
+fi
+
+# Every .exe and .dll in the zip may import only Windows' own DLLs (in
+# System32) or DLLs packed beside it, so that it runs on a clean machine
+# (no MSVC or MinGW runtime). Uses dumpbin (on the PATH after vcvars64, as
+# build.cmd sets up, else found with vswhere); without it, a warning.
+DUMPBIN=$(command -v dumpbin 2>/dev/null || true)
+if [ -z "$DUMPBIN" ]; then
+  VSWHERE="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+  if [ -x "$VSWHERE" ]; then
+    VSDIR=$("$VSWHERE" -latest -products '*' -property installationPath | tr -d '\r')
+    [ -n "$VSDIR" ] && DUMPBIN=$(find "$(cygpath -u "$VSDIR")/VC/Tools/MSVC" \
+      -path '*/bin/Hostx64/x64/dumpbin.exe' 2>/dev/null | sort | tail -1)
+  fi
+fi
+if [ -n "$DUMPBIN" ]; then
+  say "Checking the DLLs each binary imports"
+  SYS="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32"
+  BAD=0
+  while IFS= read -r -d '' bin; do
+    dir=$(dirname "$bin")
+    while IFS= read -r dll; do
+      [ -n "$dll" ] || continue
+      lower=$(printf '%s' "$dll" | tr 'A-Z' 'a-z')
+      case "$lower" in api-ms-win-*|ext-ms-*) continue ;; esac
+      [ -n "$(find "$dir" "$APP" -maxdepth 1 -iname "$dll" | head -1)" ] && continue
+      [ -n "$(find "$SYS" -maxdepth 1 -iname "$dll" 2>/dev/null | head -1)" ] && continue
+      printf 'make-windows-zip: %s needs %s, which is neither packed nor part of Windows\n' \
+        "${bin#"$STAGE"/}" "$dll" >&2
+      BAD=1
+    done < <("$DUMPBIN" -nologo -dependents "$(cygpath -w "$bin")" | tr -d '\r' |
+             sed -n 's/^ \{4\}\([^ ].*\.[dD][lL][lL]\)$/\1/p')
+  done < <(find "$APP" \( -iname '*.exe' -o -iname '*.dll' \) -print0)
+  [ "$BAD" = 0 ] || die "missing DLLs: the zip would not run on a clean machine"
+else
+  warn "no dumpbin: the binaries' DLL imports were not checked"
 fi
 
 mkdir -p dist
