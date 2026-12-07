@@ -1022,8 +1022,9 @@ with its text (undo does not bring removed marks back). In a large file
 marks stay on their line numbers. The column shows up by itself when the
 buffer has marks, even with the gutter off (`script = false` hides it).
 
-Clicking the gutter shows the clicked script mark's hint on the message
-line, or runs the command set with `gutter.on_click("name")` (`nil` turns it
+Resting the mouse on a script mark shows its hint as a tooltip (bookmarks
+and problem marks too). Clicking the gutter shows the clicked script mark's
+hint on the message line, or runs the command set with `gutter.on_click("name")` (`nil` turns it
 off); in it `gutter.clicked()` returns the line and the part clicked
 (`script`, `marks`, `line_numbers`, `changes`, `separator`, `fold`).
 `gutter.click(line[, part])` acts as a click, for scripts and tests.
@@ -1255,8 +1256,9 @@ diagnostics), which otb marks in the text:
 | information | wavy blue | **i** |
 | hint | dotted gray | |
 
-The gutter shows a line's worst problem, and clicking it shows all of that
-line's messages. When the cursor comes onto a line with a problem, the
+The gutter shows a line's worst problem; resting the mouse on it (or on an
+underline) shows a tooltip with the messages, and clicking it says them on
+the message line. When the cursor comes onto a line with a problem, the
 message line says it ("error: undefined: x  [compiler UndeclaredName]").
 The marks move with the text as you type, until the server checks the file
 again (a moment after typing stops). Tools > Next Problem (Ctrl+Alt+N) and

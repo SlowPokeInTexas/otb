@@ -10,7 +10,8 @@ unit diagnostics;
   - underlines each range with a wavy line: red for errors, amber for
     warnings, blue for information, gray (dotted) for hints;
   - puts the line's worst one in the gutter: E (errors), W (warnings) or
-    i (information), whose hint (a gutter click) is the line's messages;
+    i (information), whose hint (a tooltip when the mouse rests on it, the message line on
+    a gutter click) is the line's messages;
   - says the problem on the message line when the caret comes onto a line
     that has one.
 
@@ -681,8 +682,27 @@ begin
   if (HintWin <> nil) and HintWin.Visible then HintWin.Hide;
 end;
 
-{ the tooltip of the underline under the mouse: shown once the mouse has
-  rested on it a moment, gone when it moves off }
+{ the hint of the gutter mark (E/W/i, a bookmark, a script's) at C, in F's
+  editor's client coordinates; '' when C is not on one }
+function MarkHintAt(F: TEditorFrame; C: TPoint): string;
+var
+  Part: TScriptMarkPart;
+  LP: TPoint;
+  M: TGutterMark;
+begin
+  Result := '';
+  Part := F.MarkPart;
+  if (Part = nil) or not Part.Visible or (Part.Marks = nil) or
+    (C.X < Part.Left) or (C.X >= Part.Left + Part.FullWidth) then Exit;
+  // the row's line, as if the mouse were on its text
+  LP := F.Editor.PixelsToLogicalPos(Point(F.Editor.Gutter.Width, C.Y));
+  if (LP.Y < 1) or (LP.Y > F.Editor.Lines.Count) then Exit;
+  if Part.Marks.Find(Part.Marks.ToAbs(LP.Y - 1), M) then Result := Trim(M.Hint);
+end;
+
+{ the tooltip of what the mouse rests on: a problem's underline, or a mark
+  in the gutter (its hint). Shown once the mouse has rested on it a moment,
+  gone when it moves off }
 procedure UpdateHover;
 var
   I: Integer;
@@ -693,7 +713,7 @@ var
 begin
   Over := nil;
   T := '';
-  if ProblemsShown and Application.Active and (MainForm <> nil) then
+  if Application.Active and (MainForm <> nil) then
   begin
     P := Mouse.CursorPos;
     for I := 0 to MainForm.Frames.Count - 1 do
@@ -701,13 +721,17 @@ begin
       F := TEditorFrame(MainForm.Frames[I]);
       if not F.Editor.IsVisible then Continue;
       C := F.Editor.ScreenToClient(P);
-      if PtInRect(F.Editor.ClientRect, C) and (C.X >= F.Editor.Gutter.Width) then
+      if PtInRect(F.Editor.ClientRect, C) then
       begin
         Over := F;
         Break;
       end;
     end;
-    if Over <> nil then
+    if Over = nil then
+    else if C.X < Over.Editor.Gutter.Width then
+      // marks show whether problems do or not (bookmarks are not problems)
+      T := MarkHintAt(Over, C)
+    else if ProblemsShown then
     begin
       LP := Over.Editor.PixelsToLogicalPos(C);
       T := ProblemsAt(Over, LP.Y, LP.X);

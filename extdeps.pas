@@ -46,6 +46,8 @@ type
 { the terminal the shell command starts ('' when there is none): $TERMINAL,
   x-terminal-emulator, then the common ones }
 function FindTerminal: string;
+{ the program of the ctags command (its first word) }
+function CtagsProgram: string;
 { the ctags command's program is installed (on the PATH, or where it says) }
 function CtagsFound: Boolean;
 { every external program, looked for now }

@@ -126,6 +126,8 @@ type
     property MarkMode: TMarkMode read FMarkMode;
     property MarkFixed: Boolean read FMarkFixed;
     property RulerVisible: Boolean read GetRulerVisible write SetRulerVisible;
+    { the gutter column of the buffer's marks (E/W/i, bookmarks, scripts') }
+    property MarkPart: TScriptMarkPart read FMarkPart;
     property Anchor: TPoint read FAnchor;
     property Active: Boolean read FActive;
     property OnEditorKeyDown: TKeyEvent read FOnEditorKeyDown write FOnEditorKeyDown;

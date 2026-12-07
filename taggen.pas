@@ -162,7 +162,8 @@ type
     FBackground: Boolean;
     FDir, FArgs, FOnly, FCmd: string;
     FTagger: TTSTagger;     // no ctags: tree-sitter makes the tags (nil: ctags)
-    FQueued: TQueued;       // what the queue had (put back when another otb is busy)
+    FNoTool: string;        // set: neither ctags nor tree-sitter can, and why
+    FQueued: TQueued;      // what the queue had (put back when another otb is busy)
     FClear: TStringList;    // files whose tags go before the new ones come (absolute)
     FTimeStart: Int64;      // when the job started (Unix seconds, local)
     FUpdated: Integer;      // jkFiles / jkRefresh: the files re-tagged or dropped
@@ -1454,7 +1455,9 @@ end;
 procedure TTagJob.Execute;
 begin
   try
-    if not TakeLock then
+    if FNoTool <> '' then
+      FError := FNoTool
+    else if not TakeLock then
       FLocked := True
     else
     try
@@ -1544,7 +1547,13 @@ begin
   begin
     // no ctags: tree-sitter (grammars and queries loaded here, on the main thread)
     Job.FTagger := TTSTagger.Create;
-    if not Job.FTagger.Usable then FreeAndNil(Job.FTagger);
+    if not Job.FTagger.Usable then
+    begin
+      // not ctags then either: it is not there
+      Job.FNoTool := Format('%s was not found, and tree-sitter cannot make them: %s',
+        [CtagsProgram, Job.FTagger.Why]);
+      FreeAndNil(Job.FTagger);
+    end;
   end;
   Job.FLock := THandle(-1);
   // the lock and the working files are the directory's own

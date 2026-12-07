@@ -74,11 +74,14 @@ type
   private
     FLangs: array of TTaggerLang;
     FUsable: Boolean;
+    FWhy: string;
     function Find(const FileName: string; out R: TTaggerRule): Boolean;
   public
     constructor Create;
     { some language has tree-sitter tags (the runtime loaded) }
     property Usable: Boolean read FUsable;
+    { not Usable: why not (no runtime, no grammars, a grammar's error) }
+    property Why: string read FWhy;
     { FileName's language has tree-sitter tags }
     function Handles(const FileName: string): Boolean;
     { FileName's tags from Text; False when its language has none }
@@ -486,9 +489,18 @@ var
   R: TTaggerRule;
 
   procedure Add(const Files: TStringArray; const G, E, Qs: string; CLike: Boolean);
+  var
+    K: Integer;
   begin
     R := Default(TTaggerRule);
-    if not Compile(G, E, Qs, R.Lang, R.Query) then Exit;
+    if not Compile(G, E, Qs, R.Lang, R.Query) then
+    begin
+      if FWhy = '' then
+        for K := 0 to High(Compiled) do
+          if (Compiled[K].Key = G + #0 + E + #0 + Qs) and (Compiled[K].Err <> '') then
+            FWhy := ExtractFileName(G) + ': ' + Compiled[K].Err;
+      Exit;
+    end;
     R.Files := Copy(Files);
     R.CLike := CLike;
     R.Nested := L.TSNestedComments;
@@ -514,6 +526,12 @@ begin
     if (L.TSGrammar <> '') and (L.TSQuery <> '') then
       Add(nil, L.TSGrammar, L.TSEntry, L.TSQuery, False);
   end;
+  if FUsable then
+    FWhy := ''
+  else if FWhy = '' then
+    // the grammars come with the bundled plugins
+    FWhy := 'no language has a tree-sitter grammar (are the plugins folder and its ' +
+      'grammars installed next to otb?)';
 end;
 
 { as DetectLanguage (by name only) and RuleFor, on what Create took }
