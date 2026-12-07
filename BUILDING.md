@@ -472,7 +472,10 @@ the WiX source is `tools/otb.wxs`) is what a release ships. It installs
 for all users into `C:\Program Files\otb`, laid out like a build tree
 (`otb.exe`, its DLLs, `plugins\` with the grammars, `scripts\`,
 `licenses\`), adds a Start menu shortcut and puts the folder on the system
-PATH, so that `otb` works in a new terminal. A newer version replaces an
+PATH, so that `otb` works in a terminal opened afterwards (Windows Terminal:
+once all its windows have been closed; terminals already open keep the old
+PATH). It also registers `otb.exe` in App Paths, so that Win+R `otb` and
+`start otb` find it at once. A newer version replaces an
 older one in place; uninstalling (Settings > Apps) removes all of it.
 Windows Installer compares only three fields of a version, so otb's
 `a.b.c.d` goes in as `a.b.(c*1000+d)`: 0.0.1.16 is 0.0.1016. The installer

@@ -13,8 +13,9 @@
 
   Installs for all users into Program Files\otb, the same layout as a build
   tree (otb finds plugins\ beside otb.exe), with a Start menu shortcut and
-  the folder on the system PATH (so "otb" works in a terminal). A newer
-  version replaces an older one; uninstalling removes all three.
+  the folder on the system PATH (so "otb" works in a terminal opened
+  afterwards) and registered in App Paths (Win+R "otb", "start otb"). A newer
+  version replaces an older one; uninstalling removes all of it.
 
   UpgradeCode ties every version together: never change it.
 -->
@@ -44,6 +45,15 @@
                        Part="last" Action="set" System="yes" Permanent="no" />
           <RegistryValue Root="HKLM" Key="Software\otb" Name="InstallDir"
                          Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        </Component>
+
+        <!-- App Paths: Win+R "otb", "start otb" and the like find it at once,
+             without the new PATH (which only programs started afterwards get) -->
+        <Component Id="AppPath">
+          <RegistryKey Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\otb.exe">
+            <RegistryValue Type="string" Value="[INSTALLFOLDER]otb.exe" KeyPath="yes" />
+            <RegistryValue Name="Path" Type="string" Value="[INSTALLFOLDER]" />
+          </RegistryKey>
         </Component>
       </Directory>
     </StandardDirectory>
