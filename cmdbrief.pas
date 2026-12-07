@@ -1125,11 +1125,16 @@ begin
       if B.Modified then M := '*' else M := ' ';
       Items.Add(Format('%s %-50s %6d lines', [M, B.DisplayName, B.TotalLines]));
     end;
+    // last entry: open a file that is not in a buffer yet
+    Items.Add('  Browse for a file...');
     R := MainForm.Choose('Buffer List', Items, BufferIndex(CurBuffer));
   finally
     Items.Free;
   end;
-  if R >= 0 then ShowBuffer(MainForm.Buffers[R]);
+  if R = MainForm.Buffers.Count then
+    CmdEditFile
+  else if R >= 0 then
+    ShowBuffer(MainForm.Buffers[R]);
 end;
 
 procedure CmdNextBuffer;
