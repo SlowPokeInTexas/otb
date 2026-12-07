@@ -17,6 +17,8 @@ unit settings;
   Colors and Fonts dialogs keep them. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

@@ -122,6 +122,10 @@ procedure Undo;
 procedure Redo;
 
 { ---- buffers ---- }
+{ bytes in the UTF-8 character at P (1 for a byte that does not start a
+  valid one, 0 for nil): LazUTF8's UTF8CodepointSize, which is never inlined
+  outside LazUTF8 (its body calls a routine private to that unit) }
+function CodepointBytes(P: PChar): Integer;
 function CurBuffer: TBuffer;
 function BufferById(Id: Integer): TBuffer;
 procedure SaveBufferAs(B: TBuffer; const FileName: string);
@@ -966,6 +970,23 @@ begin
 end;
 
 { ---- buffers ---- }
+
+function CodepointBytes(P: PChar): Integer;
+
+  function Cont(C: Char): Boolean; inline;
+  begin
+    Result := (Ord(C) and $C0) = $80;
+  end;
+
+begin
+  if P = nil then Exit(0);
+  case P^ of
+    #192..#223: if Cont(P[1]) then Exit(2);
+    #224..#239: if Cont(P[1]) and Cont(P[2]) then Exit(3);
+    #240..#247: if Cont(P[1]) and Cont(P[2]) and Cont(P[3]) then Exit(4);
+  end;
+  Result := 1;
+end;
 
 function CurBuffer: TBuffer;
 begin

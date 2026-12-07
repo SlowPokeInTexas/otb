@@ -20,6 +20,8 @@ unit folddlg;
   (the rules as JSON); playing it back sets them without the dialog. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

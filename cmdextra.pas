@@ -230,7 +230,7 @@ begin
         I := 1;
         while I <= Length(S) do
         begin
-          Ch := Copy(S, I, UTF8CodepointSize(@S[I]));
+          Ch := Copy(S, I, CodepointBytes(@S[I]));
           Inc(I, Length(Ch));
           if (Length(Ch) = 1) and not (Ch[1] in ['A'..'Z', 'a'..'z', '0'..'9', '''']) then
           begin
@@ -251,7 +251,7 @@ begin
         I := 1;
         while I <= Length(S) do
         begin
-          Ch := Copy(S, I, UTF8CodepointSize(@S[I]));
+          Ch := Copy(S, I, CodepointBytes(@S[I]));
           Inc(I, Length(Ch));
           Up := UTF8UpperCase(Ch);
           Lo := UTF8LowerCase(Ch);

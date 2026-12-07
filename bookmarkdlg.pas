@@ -7,6 +7,8 @@ unit bookmarkdlg;
   Recorded in a macro as one 'D:' entry: name, action. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

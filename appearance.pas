@@ -13,6 +13,8 @@ unit appearance;
   so a script can still change anything. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

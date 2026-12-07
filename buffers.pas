@@ -37,6 +37,8 @@ unit buffers;
   state can no longer be reached (undone below it, then edited). }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 
@@ -344,6 +346,9 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} syntax;
+
+{ again: compiling the units above can reset it (a uses cycle) }
+{$WARN 5024 OFF}
 
 {$IFDEF UNIX}
 function GetFileStamp(const AFileName: string): TFileStamp;

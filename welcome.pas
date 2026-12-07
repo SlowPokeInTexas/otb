@@ -12,6 +12,8 @@ unit welcome;
   welcome command (Help > Brief Keys Guide) shows it any time. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 
@@ -25,6 +27,9 @@ implementation
 uses
   Classes, SysUtils, Math, Forms, Controls, StdCtrls, ExtCtrls, Graphics, LCLType,
   commands, cmdextra, main, about;
+
+{ again: compiling the units above can reset it (a uses cycle) }
+{$WARN 5024 OFF}
 
 { ~/.otb/welcomed: the guide has been shown to this user ('' with no home) }
 function MarkerFile: string;

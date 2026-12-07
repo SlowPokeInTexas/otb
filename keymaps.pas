@@ -24,6 +24,8 @@ unit keymaps;
   word. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 
@@ -83,6 +85,9 @@ implementation
 uses
   Math, StrUtils, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Dialogs, LCLType,
   Graphics, Grids, oskeys, commands, keynames, editorframe, defaults, edcore, cmdbrief, cmdextra, otbdlg, main;
+
+{ again: compiling the units above can reset it (a uses cycle) }
+{$WARN 5024 OFF}
 
 const
   {$I keymaptexts.inc}
@@ -240,7 +245,7 @@ end;
 
 function IsBuiltinKeymap(const Name: string): Boolean;
 begin
-  Result := AnsiMatchStr(Name, BuiltinNames);
+  Result := AnsiIndexStr(Name, BuiltinNames) >= 0;
 end;
 
 function HasUserKeymap(const Name: string): Boolean;
@@ -1594,7 +1599,7 @@ begin
     if FData.Entries.ValueFromIndex[I] = Cmd then
     begin
       SplitBinding(FData.Entries.Names[I], M, K);
-      if (M = AMode) and not AnsiMatchStr(FData.Entries.Names[I], Result) then
+      if (M = AMode) and (AnsiIndexStr(FData.Entries.Names[I], Result) < 0) then
       begin
         SetLength(Result, Length(Result) + 1);
         Result[High(Result)] := FData.Entries.Names[I];
@@ -1614,7 +1619,7 @@ begin
   Cmd := Trim(FCmdCombo.Text);
   New := nil;
   for K in [BindingOf(FKeyEdit), BindingOf(FAltEdit)] do
-    if (K <> '') and not AnsiMatchStr(K, New) then
+    if (K <> '') and (AnsiIndexStr(K, New) < 0) then
     begin
       SetLength(New, Length(New) + 1);
       New[High(New)] := K;
@@ -1642,7 +1647,7 @@ begin
     Others := nil;
     for J := 0 to FData.Entries.Count - 1 do
       if (FData.Entries.Names[J] = New[I]) and (FData.Entries.ValueFromIndex[J] <> Cmd) and
-        not AnsiMatchStr(FData.Entries.ValueFromIndex[J], Others) then
+        (AnsiIndexStr(FData.Entries.ValueFromIndex[J], Others) < 0) then
       begin
         SetLength(Others, Length(Others) + 1);
         Others[High(Others)] := FData.Entries.ValueFromIndex[J];
@@ -1707,7 +1712,7 @@ begin
   if Cmd <> '' then
     for I := FData.Entries.Count - 1 downto 0 do
       if (FData.Entries.ValueFromIndex[I] = Cmd) and
-        AnsiMatchStr(FData.Entries.Names[I], CommandKeys(M, Cmd)) then
+        (AnsiIndexStr(FData.Entries.Names[I], CommandKeys(M, Cmd)) >= 0) then
       begin
         FData.Entries.Delete(I);
         Found := True;

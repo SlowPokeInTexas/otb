@@ -6,6 +6,8 @@ unit tagdlg;
   Recorded in a macro as one 'D:' entry: find, name, file, line, action. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

@@ -8,6 +8,8 @@ unit openfiles;
   are app.files_to_open()). }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

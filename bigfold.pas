@@ -19,6 +19,8 @@ unit bigfold;
   first line; a hidden one (a fold rule's "hidden" state) shows none. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

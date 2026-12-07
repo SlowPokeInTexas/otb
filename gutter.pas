@@ -12,6 +12,8 @@ unit gutter;
   would shift them). }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

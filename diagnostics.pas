@@ -24,6 +24,8 @@ unit diagnostics;
   then walk. app.option("problems", false) hides them all. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

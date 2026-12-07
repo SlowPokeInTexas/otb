@@ -11,6 +11,8 @@ unit mdiwin;
   Also here: the four-arrow picker that asks which side a split goes on. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

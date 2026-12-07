@@ -16,6 +16,11 @@ uses
   Forms, main, editorframe, buffers, winlayout, luahost, luaapi, lua54,
   keynames, largefile;
 
+{ Lazarus lists every project unit above; the ones nothing here refers to
+  are used by other units anyway. (After the uses clause: compiling those
+  units resets the setting.) }
+{$WARN 5023 OFF}
+
 {$R *.res}
 
 begin

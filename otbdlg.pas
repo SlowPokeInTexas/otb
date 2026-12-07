@@ -11,6 +11,8 @@ unit otbdlg;
   app.play's "command" and "dialog" entries). }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

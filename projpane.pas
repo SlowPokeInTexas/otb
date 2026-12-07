@@ -19,6 +19,8 @@ unit projpane;
   project_pane_refresh, project_open_file (used by the pane). }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 
@@ -97,6 +99,9 @@ implementation
 
 uses
   Forms, main, commands, cmdbrief, cmdextra, edcore, buffers, outline;
+
+{ again: compiling the units above can reset it (a uses cycle) }
+{$WARN 5024 OFF}
 
 const
   StripWidth = 22;

@@ -18,6 +18,8 @@ unit luaapi;
   as in Brief. Text uses "\n" line breaks. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 
@@ -34,6 +36,9 @@ uses
   winlayout, mdiwin, keynames, largefile, menubar, edcore, commands, cmdbrief, cmdextra, cmdtools,
   keymaps, folding, cmdfold, context, languages, syntax, projpane, gutter, msgpane, outline, treesitter, appearance, lsp, bookmarks, filewatch, openfiles, tagindex, taggen, calcdlg, about, diagnostics, options, settings, tagfirst, tagfresh, viewtabs, viewcmds, Forms, ComCtrls
   {$IF laz_fullversion >= 4990000}, LazEditTextAttributes{$ENDIF};
+
+{ again: compiling the units above can reset it (a uses cycle) }
+{$WARN 5024 OFF}
 
 type
   { Lazarus 5 (trunk 4.99 on) changed the type of a token's highlighter attribute }

@@ -22,6 +22,8 @@ unit viewtabs;
   (actions: collapse, clear, refresh) sit at the right of the first row. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

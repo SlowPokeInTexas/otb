@@ -37,7 +37,9 @@ begin
   if Pid < 0 then Exit;          // no fork: just run in the foreground
   if Pid > 0 then fpExit(0);     // the parent: back to the shell
   fpSetSid;
-  Fd := fpOpen('/dev/null', O_RDWR);
+  // the PChar form with a mode: the string overloads are inline but never
+  // inlined (they call routines private to BaseUnix)
+  Fd := fpOpen(PChar('/dev/null'), O_RDWR, 0);
   if Fd >= 0 then
   begin
     fpDup2(Fd, 0);

@@ -26,6 +26,8 @@ unit lsp;
   read the pipes), so no request ever blocks the editor. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

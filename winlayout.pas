@@ -6,6 +6,8 @@ unit winlayout;
   expressed as operations on this tree. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

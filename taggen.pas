@@ -40,6 +40,8 @@ unit taggen;
   tags in use. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 
@@ -98,6 +100,9 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF}
   main, commands, edcore, cmdbrief, cmdextra, msgpane, tstags, extdeps;
+
+{ again: compiling the units above can reset it (a uses cycle) }
+{$WARN 5024 OFF}
 
 const
   // line numbers, whole kind names, signatures and end lines

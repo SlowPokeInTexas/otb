@@ -8,6 +8,8 @@ unit cmdtools;
   shell with TProcess. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 
@@ -50,6 +52,9 @@ implementation
 
 uses
   main, context, flashmark, outline, tagdlg, taggen, plugins;
+
+{ again: compiling the units above can reset it (a uses cycle) }
+{$WARN 5024 OFF}
 
 var
   DiffA: Integer = -1;     // buffer ids of the last compare

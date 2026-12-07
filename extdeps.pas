@@ -22,6 +22,8 @@ unit extdeps;
   Help > External Programs (external_programs) lists them all, found or not. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 
@@ -62,6 +64,9 @@ implementation
 uses
   Process, FileUtil, LazFileUtils, Forms, Controls, ExtCtrls, Clipbrd,
   otbdlg, commands, cmdbrief, cmdextra, taggen, lspclient, lsp;
+
+{ again: compiling the units above can reset it (a uses cycle) }
+{$WARN 5024 OFF}
 
 const
   CtagsUrl = 'https://github.com/universal-ctags/ctags';

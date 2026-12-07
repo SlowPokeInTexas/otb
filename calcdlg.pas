@@ -19,6 +19,8 @@ unit calcdlg;
   "cancel"); playing it back pastes that without the dialog. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 {$Q-}{$R-}
 
 interface

@@ -13,6 +13,8 @@ unit asciidlg;
   playing it back inserts without the dialog. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

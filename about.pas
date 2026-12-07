@@ -6,6 +6,8 @@ unit about;
   license texts come from licenses/ via tools/licenses2inc.py. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 
@@ -20,7 +22,7 @@ procedure VersionParts(out Major, Minor, Patch, Build: Integer);
 implementation
 
 uses
-  Classes, SysUtils, Math, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls,
+  Classes, SysUtils, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls,
   Graphics, Clipbrd, LCLType, LCLIntf, LCLVersion, InterfaceBase, LCLPlatformDef, dynlibs, RegExpr,
   commands, treesitter, main;
 
@@ -33,8 +35,10 @@ type
 
 const
   BuildDate = {$I %DATE%} + ' ' + {$I %TIME%};
-  { the OTB_GIT environment variable at compile time (git describe); '' otherwise }
-  BuildCommit = {$I %OTB_GIT%};
+  { the OTB_GIT environment variable at compile time (git describe); ''
+    otherwise. A typed constant: as a plain one the compiler drops one branch
+    of every test on it and warns that it is unreachable. }
+  BuildCommit: string = {$I %OTB_GIT%};
   FpcVersion = {$I %FPCVERSION%};
   Target = {$I %FPCTARGETCPU%} + '-' + {$I %FPCTARGETOS%};
 

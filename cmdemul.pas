@@ -559,7 +559,7 @@ begin
   Msg('');
   if (K = 'Esc') or not ReadBinding(K, Cmd) then Exit;
   if Pos(' ', MainForm.CurrentKey) = 0 then MainForm.CurrentKey := K;
-  if AnsiMatchStr(Cmd, CountedCommands) then
+  if AnsiIndexStr(Cmd, CountedCommands) >= 0 then
   begin
     ViCount := N;
     MainForm.RunCommand(Cmd);
@@ -616,8 +616,8 @@ begin
       for I := 1 to Min(N * Max(1, M), 100000) do Motion(Cmd);
     L1 := CurLine;
     C1 := CurCol;
-    Linewise := AnsiMatchStr(Cmd, LinewiseMotions);
-    Incl := AnsiMatchStr(Cmd, InclusiveMotions);
+    Linewise := AnsiIndexStr(Cmd, LinewiseMotions) >= 0;
+    Incl := AnsiIndexStr(Cmd, InclusiveMotions) >= 0;
     if (L1 < L0) or ((L1 = L0) and (C1 < C0)) then
     begin
       T := L0; L0 := L1; L1 := T;

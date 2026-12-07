@@ -51,6 +51,8 @@ unit outline;
   outline_mode, outline_tree, outline_list, outline_search. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 
@@ -294,6 +296,9 @@ implementation
 uses
   main, commands, cmdbrief, cmdextra, cmdtools, edcore, editorframe, projpane, largefile,
   msgpane, plugins, context, Forms;
+
+{ again: compiling the units above can reset it (a uses cycle) }
+{$WARN 5024 OFF}
 
 const
   DefaultHeight = 260;

@@ -11,6 +11,8 @@ unit findpane;
   Commands: show_find, find_open_all, find_close. }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 

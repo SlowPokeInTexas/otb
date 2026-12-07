@@ -8,20 +8,46 @@ unit main;
   editor runs no Lua unless the user provides some (init.lua, commands). }
 
 {$mode objfpc}{$H+}
+{ event handlers and callbacks keep their signatures, used or not }
+{$WARN 5024 OFF}
 
 interface
 
 uses
   Classes, SysUtils, StrUtils, Math, Forms, Controls, Graphics, Dialogs, ExtCtrls,
   StdCtrls, ComCtrls, LCLType, LCLIntf, LazUTF8, LazFileUtils, Clipbrd, URIParser,
-  fgl, SynEdit, SynEditKeyCmds, SynEditPointClasses,
+  SynEdit, SynEditKeyCmds, SynEditPointClasses,
   buffers, editorframe, winlayout, mdiwin, luahost, keynames, menubar;
 
 type
   { the footer of MainForm.Choose for the item Index }
   TChooseFooter = function(Index: Integer): string of object;
 
-  TKeyMap = specialize TFPGMap<string, string>;
+  { key binding -> command, sorted by key (byte order). Replaces
+    TFPGMap<string, string>, whose inline methods reach protected parts of
+    TFPSMap and so are never inlined outside fgl (compiler note 6058). }
+  TKeyMapEntry = record
+    Key, Data: string;
+  end;
+
+  TKeyMap = class
+  private
+    FItems: array of TKeyMapEntry;
+    FCount: Integer;
+    function GetKey(Index: Integer): string;
+    function GetData(Index: Integer): string;
+    { True with the key's index, else False with where it would go }
+    function Find(const AKey: string; out Index: Integer): Boolean;
+  public
+    function IndexOf(const AKey: string): Integer;
+    function TryGetData(const AKey: string; out AData: string): Boolean;
+    procedure AddOrSetData(const AKey, AData: string);
+    procedure Delete(Index: Integer);
+    procedure Clear;
+    property Count: Integer read FCount;
+    property Keys[Index: Integer]: string read GetKey;
+    property Data[Index: Integer]: string read GetData;
+  end;
 
   { TMainForm }
 
@@ -364,7 +390,93 @@ uses
   projpane, gutter, msgpane, outline, filewatch, instance, openfiles, taggen, tagfresh, settings, bracenav,
   extdeps, bigfold, viewtabs, viewcmds, SynEditTypes{$IFDEF LCLGTK2}, gtk2{$ENDIF};
 
+{ again: compiling the units above can reset it (a uses cycle) }
+{$WARN 5024 OFF}
+
 {$R *.lfm}
+
+{ TKeyMap }
+
+function TKeyMap.GetKey(Index: Integer): string;
+begin
+  if (Index < 0) or (Index >= FCount) then
+    raise EListError.CreateFmt('key index %d out of bounds', [Index]);
+  Result := FItems[Index].Key;
+end;
+
+function TKeyMap.GetData(Index: Integer): string;
+begin
+  if (Index < 0) or (Index >= FCount) then
+    raise EListError.CreateFmt('key index %d out of bounds', [Index]);
+  Result := FItems[Index].Data;
+end;
+
+function TKeyMap.Find(const AKey: string; out Index: Integer): Boolean;
+var
+  Lo, Hi, Mid, C: Integer;
+begin
+  Lo := 0;
+  Hi := FCount - 1;
+  while Lo <= Hi do
+  begin
+    Mid := (Lo + Hi) div 2;
+    C := CompareStr(FItems[Mid].Key, AKey);
+    if C = 0 then
+    begin
+      Index := Mid;
+      Exit(True);
+    end;
+    if C < 0 then Lo := Mid + 1 else Hi := Mid - 1;
+  end;
+  Index := Lo;
+  Result := False;
+end;
+
+function TKeyMap.IndexOf(const AKey: string): Integer;
+begin
+  if not Find(AKey, Result) then Result := -1;
+end;
+
+function TKeyMap.TryGetData(const AKey: string; out AData: string): Boolean;
+var
+  I: Integer;
+begin
+  Result := Find(AKey, I);
+  if Result then AData := FItems[I].Data else AData := '';
+end;
+
+procedure TKeyMap.AddOrSetData(const AKey, AData: string);
+var
+  I, J: Integer;
+begin
+  if Find(AKey, I) then
+  begin
+    FItems[I].Data := AData;
+    Exit;
+  end;
+  if FCount = Length(FItems) then SetLength(FItems, Max(16, FCount * 2));
+  for J := FCount downto I + 1 do FItems[J] := FItems[J - 1];
+  FItems[I].Key := AKey;
+  FItems[I].Data := AData;
+  Inc(FCount);
+end;
+
+procedure TKeyMap.Delete(Index: Integer);
+var
+  J: Integer;
+begin
+  if (Index < 0) or (Index >= FCount) then
+    raise EListError.CreateFmt('key index %d out of bounds', [Index]);
+  for J := Index to FCount - 2 do FItems[J] := FItems[J + 1];
+  Dec(FCount);
+  FItems[FCount] := Default(TKeyMapEntry);
+end;
+
+procedure TKeyMap.Clear;
+begin
+  FItems := nil;
+  FCount := 0;
+end;
 
 { the remembered window mode ('brief' or 'mdi'); see the window_mode command }
 function ReadWindowModeFile: string;
@@ -433,7 +545,6 @@ begin
   FMenuBar.OnCommand := @MenuCommand;
   FMenuBar.IsAvailable := @MenuItemAvailable;
   FMenuBar.CaptionFor := @MenuItemCaption;
-  FKeyMap.Sorted := True;
   FMacroKeyIndex := -1;
   FUseDialogs := True;   // the dialogs option: prompts show dialogs
   FDialogMap := TStringList.Create;
@@ -1512,9 +1623,9 @@ begin
   end;
   // persistent blocks off: moving the cursor drops an ended block
   if (F <> nil) and not EditorOptions.PersistentBlocks and F.MarkFixed and
-     AnsiMatchStr(ACmd, ['left', 'right', 'up', 'down', 'home', 'end_key', 'page_up',
+     (AnsiIndexStr(ACmd, ['left', 'right', 'up', 'down', 'home', 'end_key', 'page_up',
        'page_down', 'word_left', 'word_right', 'top_of_buffer', 'end_of_buffer',
-       'top_of_window', 'end_of_window', 'goto_line']) then
+       'top_of_window', 'end_of_window', 'goto_line']) >= 0) then
     F.SetMark(mmNone);
   // Left / Right on a Shift+arrow selection go to its start / end (CUA)
   if ShiftSelecting and (F <> nil) and HasSelection and
@@ -1528,10 +1639,10 @@ begin
   end;
   // a Shift+arrow selection goes away when the cursor moves without Shift
   if ShiftSelecting and (F <> nil) and
-     AnsiMatchStr(ACmd, ['left', 'right', 'up', 'down', 'home', 'end_key', 'page_up',
+     (AnsiIndexStr(ACmd, ['left', 'right', 'up', 'down', 'home', 'end_key', 'page_up',
        'page_down', 'word_left', 'word_right', 'top_of_buffer', 'end_of_buffer',
        'top_of_window', 'end_of_window', 'left_wrap', 'right_wrap', 'smart_home',
-       'end_of_line', 'beginning_of_line', 'escape']) then
+       'end_of_line', 'beginning_of_line', 'escape']) >= 0) then
   begin
     F.SetMark(mmNone);
     ShiftSelecting := False;
@@ -3256,7 +3367,7 @@ begin
             P := 3;
             while P <= Length(E) do
             begin
-              N := Max(1, UTF8CodepointSize(@E[P]));
+              N := Max(1, CodepointBytes(@E[P]));
               FActive.Editor.CommandProcessor(ecChar, Copy(E, P, N), nil);
               Inc(P, N);
             end;
