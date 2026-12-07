@@ -412,28 +412,62 @@ The servers, their root markers and how otb uses them are in the README's
 [Language servers](README.md#language-servers) section. `lsp_status` shows
 what is running, and `app.option("lsp", false)` turns them off.
 
-## Windows (untested)
+## Windows
 
-The code is written for Win32 as well as GTK 2, but nobody has built or run
-it on Windows yet. Expect problems. What is known:
+otb builds for 64-bit Windows (x86_64-win64, Win32 widgetset) with
+`build.cmd`. It has been built and started on Windows 11; it has had much
+less use there than on Linux.
 
-- **Build:** `build.cmd` (a first version, to be tested and extended):
-  install Lazarus for Windows (64-bit; it bundles FPC) and MSYS2's MinGW
-  gcc (`pacman -S mingw-w64-x86_64-gcc`, with `C:\msys64\mingw64\bin` on
-  the PATH), then run `build.cmd` (`build.cmd clean` rebuilds every unit).
-  It finds `lazbuild.exe` from `LAZBUILD`, `C:\lazarus` or the PATH. The
-  widgetset is Win32 by default there.
-- **Lua:** put `lua54.dll` (64-bit, matching the build) beside `otb.exe`.
-- **Tree-sitter:** run `tools/build-treesitter.sh` from an MSYS2 **MinGW**
-  shell (not the plain MSYS shell); it builds `tree-sitter.dll` and
-  `grammars/<lang>.dll`.
-- **SQLite:** `build.cmd` compiles the same amalgamation into
-  `sqlite3.dll` beside `otb.exe`, which otb links when it starts (linking
-  a gcc object into an FPC program on Windows would also need the C
-  run-time). Ship `sqlite3.dll` with `otb.exe`.
+**What to install:**
+
+- **Lazarus 4.8 + FPC 3.2.4**: fpcupdeluxe (as for Linux, install path
+  `C:\fpcupdeluxe`), with the **x86_64-win64** cross-compiler added if FPC
+  itself is the 32-bit one; or Lazarus for Windows 64-bit (FPC 3.2.2: see
+  the regex note above).
+- **Git for Windows**: `build.cmd` runs the scripts in `tools\` with its
+  bash (never WSL's), and uses its git, curl and tar.
+- **A 64-bit C compiler**: Visual Studio (or its Build Tools) with
+  *Desktop development with C++*, or MSYS2's MinGW gcc
+  (`pacman -S mingw-w64-x86_64-gcc`, its `bin` folder on the PATH).
+  `build.cmd` uses a 64-bit gcc from the PATH if there is one (it skips
+  the old 32-bit gcc that FPC's installer puts there), else Visual Studio,
+  setting up its x64 environment itself. `CC=cl` or `CC=gcc` picks one.
+
+**Building:**
+
+```bat
+build.cmd                  rem otb.exe and its DLLs, in the repository
+build.cmd clean            rem rebuild every unit (lazbuild -B)
+build.cmd dist             rem then dist\otb-<version>-win64.zip (+ .sha256)
+build.cmd no-treesitter    rem skip the grammars
+```
+
+It finds `lazbuild.exe` from `LAZBUILD` (with `PCP` for its config
+folder), `C:\fpcupdeluxe`, `C:\lazarus` or the PATH, and always targets
+x86_64-win64. The compiler's output goes to `lazbuild.log`.
+
+**The DLLs beside `otb.exe`** (all built from source, with the static C
+run-time when the compiler is MSVC, so no Visual C++ redistributable is
+needed):
+
+| DLL                            | Built by                    | From                                              |
+| ------------------------------ | --------------------------- | ------------------------------------------------- |
+| `sqlite3.dll`                  | `tools/build-sqlite.sh`     | `third_party/sqlite/` (the same amalgamation)     |
+| `lua54.dll`                    | `tools/build-lua.sh`        | Lua 5.4.8 from lua.org (SHA-256 checked), `.lua-build/` |
+| `tree-sitter.dll`              | `tools/build-treesitter.sh` | as on Linux                                       |
+| `plugins/*/grammars/<lang>.dll`| `tools/build-treesitter.sh` | as on Linux                                       |
+
+`tools/wincc.sh` holds the compiler-specific part (gcc or `cl`); with
+`cl` it lists the exports in a `.def` file, since tree-sitter and SQLite
+mark none.
+
+**The zip** (`tools/make-windows-zip.sh`, run by `build.cmd dist`) holds
+one folder, `otb-<version>-win64\`, laid out like a build tree: unzip it
+anywhere and run `otb.exe`. `otb.exe` in it is stripped
+(fpcupdeluxe's `x86_64-win64-strip`): about 7 MB instead of 65 MB.
+
 - **Not ported:** `tools/bump-version.sh` is a bash script (it works from
-  MSYS2/Git Bash). The `shell` command looks for
-  Linux terminals.
+  Git Bash). The `shell` command looks for Linux terminals.
 - **Config and data:** settings go to the folder FPC's
   `GetAppConfigDir(False)` gives (under `%LOCALAPPDATA%`); the first-launch marker goes to
   `%USERPROFILE%\.otb\welcomed`.

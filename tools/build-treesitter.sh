@@ -10,8 +10,9 @@
 #   plugins/<plugin>/grammars/<lang>.so    one per grammar
 # Both are build products (git-ignored); BUILDING.md says how to install them.
 # Needs bash, git (and network access, the first time) and a C compiler:
-# cc, gcc or clang (CC=... picks one). Linux / macOS; on Windows run it from
-# an MSYS2 MinGW shell, which builds DLLs (tree-sitter.dll, grammars/<lang>.dll).
+# cc, gcc or clang (CC=... picks one). On Windows (Git Bash or MSYS2; build.cmd
+# runs it) it builds DLLs, tree-sitter.dll and grammars/<lang>.dll, with
+# CC=gcc (64-bit MinGW) or CC=cl (MSVC x64, environment from vcvars64.bat).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
@@ -69,17 +70,29 @@ tools_ok() {   # checked only when there is something to build
 
 mkdir -p "$BUILD"
 
-# the runtime
-LIB="$ROOT/libtree-sitter.$EXT"
-if [ $FORCE = 1 ] || [ ! -f "$LIB" ]; then
+# the runtime (on Windows tree-sitter.dll, built by tools/wincc.sh with
+# MinGW gcc or MSVC's cl)
+if [ $EXT = dll ]; then
+  # shellcheck source=wincc.sh
+  . "$ROOT/tools/wincc.sh"
+  RUNTIME_LIB="$ROOT/tree-sitter.dll"
+else
+  RUNTIME_LIB="$ROOT/libtree-sitter.$EXT"
+fi
+if [ $FORCE = 1 ] || [ ! -f "$RUNTIME_LIB" ]; then
   tools_ok
   echo "==> tree-sitter runtime $RUNTIME_TAG"
   SRC=$(fetch tree-sitter/tree-sitter "$RUNTIME_TAG")
   # lib/src/lib.c is the whole runtime in one translation unit
-  $CC -O2 -fPIC -shared -std=c11 \
-    -I "$SRC/lib/include" -I "$SRC/lib/src" \
-    -D_POSIX_C_SOURCE=200112L -D_DEFAULT_SOURCE \
-    "$SRC/lib/src/lib.c" -o "$LIB"
+  if [ $EXT = dll ]; then
+    win_dll "$RUNTIME_LIB" prefix:ts_ "$SRC/lib/src/lib.c" -- \
+      -I "$SRC/lib/include" -I "$SRC/lib/src"
+  else
+    $CC -O2 -fPIC -shared -std=c11 \
+      -I "$SRC/lib/include" -I "$SRC/lib/src" \
+      -D_POSIX_C_SOURCE=200112L -D_DEFAULT_SOURCE \
+      "$SRC/lib/src/lib.c" -o "$RUNTIME_LIB"
+  fi
 fi
 
 # the grammars
@@ -95,6 +108,11 @@ echo "$GRAMMARS" | while IFS='|' read -r plugin lang repo tag sub; do
   mkdir -p "$(dirname "$OUT")"
   FILES="$SRC/parser.c"
   [ -f "$SRC/scanner.c" ] && FILES="$FILES $SRC/scanner.c"
-  $CC -O2 -fPIC -shared -std=c11 -I "$SRC" $FILES -o "$OUT"
+  if [ $EXT = dll ]; then
+    # shellcheck disable=SC2086
+    win_dll "$OUT" prefix:tree_sitter_ $FILES -- -I "$SRC"
+  else
+    $CC -O2 -fPIC -shared -std=c11 -I "$SRC" $FILES -o "$OUT"
+  fi
 done
 echo "==> tree-sitter ready"

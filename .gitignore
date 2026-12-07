@@ -2,6 +2,7 @@
 lib/
 otb
 otb.exe
+lazbuild.log
 *.o
 *.ppu
 *.compiled
@@ -15,6 +16,9 @@ localdeploy.sh
 # SQLite: compiled by tools/build-sqlite.sh (build.sh / build.cmd)
 third_party/sqlite/obj/
 sqlite3.dll
+# Lua 5.4 on Windows: tools/build-lua.sh
+.lua-build/
+lua54.dll
 # tree-sitter: sources fetched and libraries built by tools/build-treesitter.sh
 .ts-build/
 libtree-sitter.so

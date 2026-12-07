@@ -2,8 +2,8 @@
 # Compiles the SQLite amalgamation (third_party/sqlite/sqlite3.c) for otb:
 #   Linux:   third_party/sqlite/obj/<cpu>-linux/sqlite3.o, linked into otb
 #            statically by sqlite3static.pas
-#   Windows: sqlite3.dll beside otb.exe (from an MSYS2 MinGW shell; build.cmd
-#            does the same with cmd.exe)
+#   Windows: sqlite3.dll beside otb.exe (build.cmd runs it from Git Bash or
+#            MSYS2, with CC=gcc (64-bit MinGW) or CC=cl (MSVC x64))
 #
 #   tools/build-sqlite.sh          builds it if missing or older than the source
 #   tools/build-sqlite.sh --force  builds it again
@@ -34,7 +34,13 @@ case "$(uname -s)" in
     OUT="$ROOT/sqlite3.dll"
     if [ $FORCE = 1 ] || [ ! -f "$OUT" ] || [ "$SRC" -nt "$OUT" ]; then
       echo "build-sqlite: $OUT"
-      $CC "${FLAGS[@]/-fPIC/}" -shared -o "$OUT" "$SRC"
+      # shellcheck source=wincc.sh
+      . "$ROOT/tools/wincc.sh"
+      DEFS=()
+      for f in "${FLAGS[@]}"; do
+        case "$f" in -D*) DEFS+=(-D "${f#-D}") ;; esac
+      done
+      win_dll "$OUT" prefix:sqlite3_ "$SRC" -- "${DEFS[@]}"
     fi
     ;;
   *)
