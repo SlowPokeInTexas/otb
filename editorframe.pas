@@ -69,6 +69,8 @@ type
     FMouseMark: Boolean;      // the mark came from a mouse selection, not a command
     FKeyMarkClick: Boolean;   // the left button went down with a command's mark set
     FFocusClick: Boolean;     // the left press only brought otb to the front
+    FLinkPress: Boolean;      // Ctrl went down on a name: its release goes to it
+    FLinkPos: TPoint;         // where (logical column, line)
     FRuler: TPaintBox;
     FMarkPart: TScriptMarkPart;
     FBigFoldPart: TBigFoldPart;
@@ -396,9 +398,48 @@ end;
     the block does not stretch. }
 function TEditorFrame.EditorMouseAction(var Info: TSynEditMouseActionInfo;
   HandleAction: TSynEditMouseActionHandler): Boolean;
+var
+  P: TPoint;
 begin
   Result := False;
-  if (Info.Button <> mbXLeft) or (Info.Dir <> cdDown) then Exit;
+  if Info.Button <> mbXLeft then Exit;
+  // Ctrl+click on a name goes to it (goto_options) on the first click.
+  // SynEdit's own link click needs it to have seen Ctrl held first (a key
+  // press while it had the focus, or a move of the mouse with Ctrl down),
+  // so a click right after pressing Ctrl, or one that also focuses the
+  // window, was only a click. Taken here, both press and release: SynEdit
+  // then does neither (no second jump, no selection).
+  if Info.Dir = cdUp then
+  begin
+    if not FLinkPress then Exit;
+    // the release of a Ctrl+press on a name (Ctrl may be up by now): on the
+    // same name, go to it; dragged off it, nothing
+    FLinkPress := False;
+    P := FEditor.PixelsToLogicalPos(Point(Info.MouseX, Info.MouseY));
+    if (P.Y = FLinkPos.Y) and (FEditor.GetWordAtRowCol(P) =
+      FEditor.GetWordAtRowCol(FLinkPos)) then
+    begin
+      FEditor.LogicalCaretXY := FLinkPos;
+      EditorLinkClick(Self);
+    end;
+    Exit(True);
+  end;
+  if Info.Dir <> cdDown then Exit;
+  FLinkPress := False;
+  if (Info.Shift * [ssShift, ssAlt, ssCtrl, ssMeta] = [SYNEDIT_LINK_MODIFIER]) and
+     (Info.CCount = ccSingle) and (Info.MouseX >= FEditor.Gutter.Width) and
+     Assigned(EditorLinkClick) and Assigned(EditorLinkAllowed) and
+     (FBuffer <> nil) and not FBuffer.IsLarge then
+  begin
+    P := FEditor.PixelsToLogicalPos(Point(Info.MouseX, Info.MouseY));
+    if (FEditor.GetWordAtRowCol(P) <> '') and EditorLinkAllowed(Self, P.X, P.Y) then
+    begin
+      FLinkPress := True;
+      FLinkPos := P;
+      FFocusClick := False;
+      Exit(True);
+    end;
+  end;
   FFocusClick := False;
   // the gutter has its own clicks; Shift extends, Ctrl follows links, Alt selects columns
   if (Info.Shift * [ssShift, ssCtrl, ssAlt] <> []) or

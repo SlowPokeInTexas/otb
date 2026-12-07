@@ -1240,7 +1240,9 @@ back to the colour scheme's own colour (Ctrl+click, `goto_definition` and
 the other go-to commands, and the tags fallback). Editing the line ends it.
 
 Ctrl+hover underlines a name that has tags, or any name when the file has a
-server, and Ctrl+click lists where it can lead (`goto_options`). With only
+server, and Ctrl+click lists where it can lead (`goto_options`), on the
+first click (also when the window was not focused, and while the server
+is still starting: then the request waits for it). With only
 one place to go, it goes there at once. Right-click in the editor for a menu that puts the cursor on the
 name clicked and offers what that file's server can do, under a line
 naming the server and its state (or what to install). The vi keymap uses

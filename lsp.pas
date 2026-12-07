@@ -1327,7 +1327,8 @@ var
   S: TLspSession;
 begin
   S := SessionFor(Frame.Buffer, False);
-  Result := ((S <> nil) and S.Can('definitionProvider')) or
+  // a server still starting cannot say yet; the request waits for it
+  Result := ((S <> nil) and ((S.State = lsStarting) or S.Can('definitionProvider'))) or
     HasTags(Frame.Buffer.FileName, Frame.Editor.GetWordAtRowCol(Point(Col, Line)));
 end;
 
