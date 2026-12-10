@@ -1716,7 +1716,9 @@ end;
   spec: name, files (glob or list), first_line (regex), comment (line
   comment), block_comment ({open, close} or a list of them), folds (list
   of {begin, end}), build (command; $f = the file), errors (regex or list:
-  group 1 file, 2 line, 3 column). Other fields are kept for lang.get. *)
+  group 1 file, 2 line, 3 column), align_tables (show Markdown tables
+  with their columns lined up, the text unchanged). Other fields are kept
+  for lang.get. *)
 function lang_define(L: Plua_State): Integer;
 var
   Lg: TLanguage;
@@ -1749,6 +1751,7 @@ begin
         Lg.Folds[I].EndRe := B[I];
       end;
       Lg.Build := TableStr(L, 2, 'build', '');
+      Lg.AlignTables := TableBool(L, 2, 'align_tables', False);
       ReadStrings(L, 2, 'errors', Lg.ErrorPatterns);
       Lg.Syntax := BuildSyntax(L, 2, Lg);
       ReadPairs(L, 2, 'symbols', 're', 'kind', A, B);

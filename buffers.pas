@@ -45,7 +45,7 @@ interface
 uses
   Classes, SysUtils, Math, Controls, Forms, Types, LazFileUtils, SynEdit, SynEditTypes,
   SynEditTextBase, LazSynEditText, largefile, folding, languages, gutter, linediff,
-  bigfold;
+  bigfold, mdtables;
 
 var
   LargeFileThreshold: Int64 = 50 * 1024 * 1024;
@@ -330,6 +330,8 @@ type
     procedure Extract(B: TBuffer);
     { every buffer finds its language again (the registry changed) }
     procedure UpdateLanguages;
+    { the table_view option changed: Markdown tables lined up or not }
+    procedure ApplyTableView;
     property Count: Integer read GetCount;
     property Items[Index: Integer]: TBuffer read GetItem; default;
   end;
@@ -431,6 +433,7 @@ constructor TBuffer.Create(AId: Integer; AHost: TWinControl);
 begin
   FId := AId;
   FMaster := TSynEdit.Create(nil);
+  FMaster.TabViewClass := TTableTabExpander;
   FMaster.Visible := False;
   FMaster.Parent := AHost;
   FMaster.Options := FMaster.Options + [eoScrollPastEol];
@@ -506,6 +509,8 @@ begin
     FFolds.SetSyntax(nil);
     if FColour <> nil then FColour.SetSyntax(nil);
   end;
+  // Markdown tables shown lined up (mdtables.pas)
+  SetTableAlign(TextLines, TableViewEnabled and (L <> nil) and L.AlignTables);
   try
     FFolds.UseFilePatterns(FFileName);
   except
@@ -521,6 +526,7 @@ begin
   if FDoc <> nil then
     TSynEditAccess(FMaster).TextView.RemoveEditHandler(@TrackEdit);
   FMaster.Highlighter := nil;
+  SetTableAlign(TextLines, False);
   if FFolds <> nil then FFolds.Detach;   // before the view it watches goes
   if FColour <> nil then FColour.Detach;
   if FMarks <> nil then FMarks.Detach;
@@ -2056,6 +2062,18 @@ var
 begin
   for I := 0 to FItems.Count - 1 do
     TBuffer(FItems[I]).UpdateLanguage;
+end;
+
+procedure TBufferList.ApplyTableView;
+var
+  I: Integer;
+  L: TLanguage;
+begin
+  for I := 0 to FItems.Count - 1 do
+  begin
+    L := TBuffer(FItems[I]).Language;
+    SetTableAlign(TBuffer(FItems[I]).TextLines, TableViewEnabled and (L <> nil) and L.AlignTables);
+  end;
 end;
 
 function TBufferList.IndexOf(B: TBuffer): Integer;

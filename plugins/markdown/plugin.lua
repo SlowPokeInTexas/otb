@@ -15,6 +15,8 @@
 --   number        tables: the | between cells and the |---|---| row
 -- Plain text, numbers and punctuation in prose stay the normal colour.
 --
+-- Tables are shown with their columns lined up (align_tables; the
+-- table_view option turns it off) without changing the text.
 -- md_align_table lines up the columns of the table at the cursor, and
 -- md_align_tables every table in the file (Text menu): each cell padded
 -- to its column's widest, honouring the :--- / :---: / ---: alignment.
@@ -28,6 +30,7 @@ return {
       name = "Markdown",
       files = { "*.md", "*.markdown", "*.mdown", "*.mkd", "*.mkdn", "*.mdx" },
       block_comment = { "<!--", "-->" },
+      align_tables = true,                   -- tables shown lined up
       -- the outline: headings, # inside ## inside ### (not in code blocks)
       symbols = {
         { [=[^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$]=], "heading" },

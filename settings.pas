@@ -127,6 +127,9 @@ begin
     'A new line starts at the indent of the line above.', 'indentation enter');
   Add('Editor/Text', 'right_margin', 'Right margin',
     'The column paragraphs are wrapped and justified at.', 'wrap width reformat justify', ssStore, '', 10, 1000);
+  Add('Editor/Text', 'table_view', 'Line up Markdown tables',
+    'Show the columns of Markdown tables lined up, without changing the text (Text > Align ' +
+    'Markdown Table changes the text).', 'markdown table columns align pipes');
   Add('Editor/Text', 'persistent_blocks', 'Persistent blocks',
     'A marked block stays marked when the cursor moves away (Brief style).', 'selection mark');
   AddDialog('Editor/Text', 'layout_dialog', 'Layout dialog',

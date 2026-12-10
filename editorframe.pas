@@ -17,7 +17,7 @@ interface
 uses
   Classes, SysUtils, Math, Forms, Controls, Graphics, ExtCtrls, StdCtrls, Menus, LCLType, LazUTF8,
   SynEdit, SynEditTypes, SynEditKeyCmds, SynEditPointClasses, SynEditMarks, SynEditMouseCmds,
-  SynGutterBase, SynGutterLineNumber, buffers, gutter, folding;
+  SynGutterBase, SynGutterLineNumber, buffers, gutter, folding, mdtables;
 
 type
   TMarkMode = (mmNone, mmInclusive, mmNonInclusive, mmLine, mmColumn);
@@ -271,6 +271,7 @@ begin
   Inc(NextViewId);
   FViewId := NextViewId;
   FEditor := TSynEdit.Create(Self);
+  FEditor.TabViewClass := TTableTabExpander;
   FEditor.Parent := Self;
   FEditor.Align := alClient;
   FEditor.BorderStyle := bsNone;

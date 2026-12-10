@@ -76,6 +76,8 @@ type
     end;
     TSNestedComments: Boolean;   // brace comments nest (Free Pascal)
     TSBlankDirectives: Boolean;  // read {$...} as blanks (every $IFDEF branch)
+    { Markdown tables shown with their columns lined up (mdtables.pas) }
+    AlignTables: Boolean;
     { language servers, in order of preference }
     Lsp: array of TLspConfig;
     constructor Create(const AId: string);

@@ -818,6 +818,12 @@ lang.define("nim", {
 })
 ```
 
+`align_tables = true` (the Markdown plugin sets it) shows Markdown tables
+with their columns lined up: the space before each `|` is drawn wider, the
+text itself is not changed, and the caret steps over the extra space as it
+does over a tab. The `table_view` option (Settings > Editor/Text) turns it
+off everywhere. Text > Align Markdown Table changes the text instead.
+
 - **Which language.** An exact file name beats any glob, a more specific
   glob beats a looser one, and between equals the later definition wins,
   so `init.lua` can take over a plugin's files. With no glob match, the
@@ -1838,7 +1844,8 @@ as dialogs, default on; see Dialogs), `auto_reload` (files changed outside the e
 `sel_fg`, `find_bg`, `find_fg`, `title_bg`, `title_fg`, `active_title_bg`, `active_title_fg`,
 `gutter_bg`, `gutter_fg` (`"#RRGGBB"` or LCL colour names), `color_template`,
 the fonts `message_font`, `project_font`, `dialog_font` (see Colours and
-fonts), `syntax`, and `syn_<kind>` per token kind (see Syntax highlighting).
+fonts), `syntax`, `table_view` (Markdown tables shown lined up, default on),
+and `syn_<kind>` per token kind (see Syntax highlighting).
 
 `app.play{ "F3", "Down", {text="abc"}, {prompt="foo"}, {item=2} }` replays
 input like a keystroke macro, including answers to prompts and list picks.
