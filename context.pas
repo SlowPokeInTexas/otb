@@ -246,6 +246,7 @@ var
   DirIds: TStringList = nil;       // file #0 DirKey -> id (Objects), known rows
   KeyCache: specialize TDictionary<string, string> = nil;   // Dir as given -> DirKey
   Looked: TStringList = nil;       // store #0 directory: looked at for a .otb folder
+  HiddenSeen: TStringList = nil;   // .otb folders looked at for the hidden mark
   Migrated: TStringList = nil;     // moved into otb.db, not yet taken
   ToolDirs: specialize TDictionary<string, string> = nil;   // program -> its working folder
   StoreLoaded: Boolean = False;
@@ -608,26 +609,78 @@ end;
 
 { sets the hidden attribute on a .otb folder otb has just made, where a
   leading dot alone does not hide it from Windows programs }
-procedure MarkHidden(const Folder: string);
+{ True when it is marked now, or needs no mark (not Windows, not a Windows
+  drive under WSL); False when marking failed }
+function MarkHidden(const Folder: string): Boolean;
 {$IFDEF LINUX}
 var
   WinPath, Outp: string;
 {$ENDIF}
 begin
+  Result := True;
   {$IFDEF WINDOWS}
-  FileSetAttr(Folder, FileGetAttr(Folder) or faHidden);
+  Result := FileSetAttr(Folder, FileGetAttr(Folder) or faHidden) = 0;
   {$ENDIF}
   {$IFDEF LINUX}
   // WSL: Explorer shows a dot folder on a Windows drive unless it is marked
   if GetEnvironmentVariable('WSL_DISTRO_NAME') = '' then Exit;
   if not OnWindowsDrive(Folder) then Exit;
+  Result := False;
   try
     if RunCommand('wslpath', ['-w', Folder], WinPath, [poNoConsole]) and (Trim(WinPath) <> '') then
-      RunCommand('attrib.exe', ['+h', Trim(WinPath)], Outp, [poNoConsole]);
+      Result := RunCommand('attrib.exe', ['+h', Trim(WinPath)], Outp, [poNoConsole]);
   except
     // no interop with Windows: the folder stays as it is
   end;
   {$ENDIF}
+end;
+
+{ a .otb folder that was there already (made by hand, copied, unzipped, or
+  by an otb that could not mark it) is marked hidden too. On Windows its
+  attribute is looked at once a run; under WSL, where marking runs Windows
+  programs, it is marked once ever: the folder's database remembers it
+  (meta key folder_hidden), so a folder the user unhides stays so. }
+procedure KeepHidden(Db: TCtxDb; const Dir: string);
+var
+  Folder: string;
+  Seen: Boolean;
+  {$IFDEF LINUX}
+  St: TCtxStmt;
+  {$ENDIF}
+begin
+  {$IF not (defined(WINDOWS) or defined(LINUX))}
+  Exit;
+  {$ENDIF}
+  {$IFDEF LINUX}
+  if GetEnvironmentVariable('WSL_DISTRO_NAME') = '' then Exit;
+  {$ENDIF}
+  Folder := IncludeTrailingPathDelimiter(DirKey(Dir)) + ContextDirName;
+  EnterCriticalSection(CtxLock);
+  try
+    Seen := HiddenSeen.IndexOf(Folder) >= 0;
+    if not Seen then HiddenSeen.Add(Folder);
+  finally
+    LeaveCriticalSection(CtxLock);
+  end;
+  if Seen or not DirectoryExists(Folder) then Exit;
+  try
+    {$IFDEF WINDOWS}
+    if (FileGetAttr(Folder) and faHidden) = 0 then MarkHidden(Folder);
+    {$ENDIF}
+    {$IFDEF LINUX}
+    St := Db.Prepare('SELECT 1 FROM meta WHERE key = ''folder_hidden'' AND dir = 0');
+    try
+      if St.Step then Exit;
+    finally
+      St.Free;
+    end;
+    if MarkHidden(Folder) then
+      Db.Exec('INSERT OR REPLACE INTO meta (dir, key, value) VALUES (0, ''folder_hidden'', ''' +
+        FormatDateTime('yyyy-mm-dd hh:nn:ss', Now) + ''')');
+    {$ENDIF}
+  except
+    // marking is a nicety: the context works either way
+  end;
 end;
 
 function ContextFolder(const Dir: string; ACreate: Boolean): string;
@@ -769,6 +822,7 @@ begin
   end;
   Result := OpenDbFile(FN);
   if (Result <> nil) and not ForDir(Result, Dir, ACreate) then FreeAndNil(Result);
+  if (Result <> nil) and not UsingCentral then KeepHidden(Result, Dir);
 end;
 
 function OpenContextRead(const Dir: string): TCtxDb;
@@ -2510,6 +2564,9 @@ initialization
   Looked := TStringList.Create;
   Looked.CaseSensitive := True;
   Looked.Sorted := True;
+  HiddenSeen := TStringList.Create;
+  HiddenSeen.CaseSensitive := True;
+  HiddenSeen.Sorted := True;
   Migrated := TStringList.Create;
   ToolDirs := specialize TDictionary<string, string>.Create;
   RegisterCommand('save_context', @CmdSaveContext,
@@ -2522,6 +2579,7 @@ finalization
   DirIds.Free;
   KeyCache.Free;
   Looked.Free;
+  HiddenSeen.Free;
   Migrated.Free;
   ToolDirs.Free;
   DoneCriticalSection(CtxLock);

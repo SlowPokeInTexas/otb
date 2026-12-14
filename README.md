@@ -1657,7 +1657,11 @@ asked once at the first start of 0.0.1.22:
 
 - **local** (the default, and how otb always worked): each directory has a
   hidden `.otb` folder with its own database, `.otb/otb.db`. otb instances
-  in different directories never touch the same file. otb offers to add
+  in different directories never touch the same file. The folder is
+  hidden: by its dot on Linux, and on Windows (and WSL on a Windows drive,
+  e.g. `/mnt/c`) by the hidden attribute, which otb also sets on a `.otb`
+  that was already there (under WSL once per folder, remembered in it, so
+  one you unhide stays visible). otb offers to add
   `.otb/` to the project's `.gitignore` or to your global git ignore file
   (`core.excludesFile`, else `~/.config/git/ignore`).
 - **central**: one database for all directories, `otb.db` in the config
