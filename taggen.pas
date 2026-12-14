@@ -1,14 +1,25 @@
 unit taggen;
 
-{ Generates tags: runs ctags and stores what it finds in the context database
-  of the directory (<dir>/.otb/context.db).
+{ Generates tags: runs ctags (or tree-sitter) and stores what it finds with
+  the directory in its context database (context.pas: the directory's .otb
+  folder, or the central otb.db), below the directory's row.
 
   All the work is done in a thread (TTagJob). One job runs at a time in an
   otb process (others queue behind it), and one at a time per directory
-  across otb processes: a lock on <dir>/.otb/taggen.lock holds off another
-  otb tagging the same directory, while otbs in different directories tag
-  at the same time. The job's working files (file lists for ctags, its
-  output, the parts' databases) go in <dir>/.otb/tmp, with the tags.
+  across otb processes: a lock on a file named after the directory, in the
+  config folder's locks folder (TagLockFile), holds off another otb tagging
+  the same directory, while otbs in different directories tag at the same
+  time. The job's working files (file lists for ctags, its output, the
+  parts' databases) go in otb's working folder (WorkTempDir).
+
+  Two tools can make the tags of a whole tree: ctags and tree-sitter. Each
+  keeps a set of its own (its generation, meta key tags_gen_<tool>), and
+  readers merge them (tagindex.pas). The first time a tree is tagged, the
+  tool that has been faster (tag_runs: the time per file of earlier whole
+  trees, this directory's when both tools have tagged it, else every
+  directory's; ctags when there is no history) makes them, editing goes on
+  with those, and then the other tool, when it is there too, adds its set
+  in the background. Every whole-tree run is timed into tag_runs.
 
   - GenerateTags and ScanTags (commands) lock editing and wait for the job;
     Esc stops it. They fail while another job runs.
@@ -29,10 +40,11 @@ unit taggen;
     FullRescan changed files it generates the whole tree again.
   These run quietly: what they did goes to the Messages tab.
 
-  Without ctags (CtagsCmd's program not found), the same jobs make the tags
-  with tree-sitter instead (tstags.TTSTagger): each file of a language with
-  a grammar is parsed in this process, on the same threads, and its tags are
-  written as ctags would write them, so the rest is the same.
+  Tree-sitter (tstags.TTSTagger) parses each file of a language with a
+  grammar in this process, on the same threads, and writes its tags as
+  ctags would write them, so the rest is the same. Updates of a few files
+  (saved, changed outside otb) use ctags when it is there; a file re-tagged
+  by one tool loses its tags in the other's set, so nothing stale is left.
 
   New tags are written as a new generation in many short transactions, so
   nothing else waits long for the database; then the database switches to it
@@ -78,7 +90,13 @@ function DbFileTagNames(const Db, FileName: string): TStringArray;
   False, with Err, when they cannot: no tags in Db, or a job is making them
   anew (its generation will have the file) }
 function SaveFileTags(const Db, FileName: string; const Tags: TTagEntries;
-  out Err: string): Boolean;
+  const Tool: string; out Err: string): Boolean;
+{ the tool that has made a whole tree's tags faster so far (ctags with no
+  history): Dir's own history when both tools have some for it, else all }
+function FasterTool(const Dir: string): string;
+{ runs background jobs (the queue too) until there are none, at most Ms;
+  False when some are left (for scripts) }
+function WaitTags(Ms: Integer): Boolean;
 { stops the running job and drops the queue; False when there was none }
 function StopTags: Boolean;
 { the same on exit, waiting for the thread }
@@ -141,6 +159,8 @@ type
     Kind: TJobKind;
     Dir: string;
     Auto: Boolean;          // jkTree: only when Dir has no tags yet
+    Tool: string;           // the tool to use ('' : the usual one)
+    Second: Boolean;        // jkTree: the other tool's set, after the first
     Files: TStringList;     // jkFiles: the saved files (absolute)
     Ready: QWord;           // not before this tick
     constructor Create(AKind: TJobKind; const ADir: string);
@@ -161,7 +181,9 @@ type
     FAuto: Boolean;         // only when Dir has no tags yet
     FBackground: Boolean;
     FDir, FArgs, FOnly, FCmd: string;
-    FTagger: TTSTagger;     // no ctags: tree-sitter makes the tags (nil: ctags)
+    FTagger: TTSTagger;     // tree-sitter makes the tags (nil: ctags)
+    FTool: string;          // ToolCtags or ToolTreeSitter: whose set it writes
+    FSecond: Boolean;       // the other tool's set, after the first tool's
     FNoTool: string;        // set: neither ctags nor tree-sitter can, and why
     FQueued: TQueued;      // what the queue had (put back when another otb is busy)
     FClear: TStringList;    // files whose tags go before the new ones come (absolute)
@@ -186,6 +208,12 @@ type
     function TreeParts(out Res: TPartFiles): Boolean;
     procedure WriteParts(const Res: TPartFiles);
     function MetaInt(const Key: string): Int64;
+    function OwnGen: Int64;
+    function AnyGen: Int64;
+    function NextGen: Int64;
+    function KeptGens(Extra: Int64): string;
+    procedure DropFromOthers(Gen: Int64; Paths: TStrings);
+    procedure RecordRun;
     procedure Purge(Keep: Int64);
     procedure WriteAll(Old: ITagIndex; const News: TTagIndexes);
     procedure WriteScan(New: ITagIndex; Gen: Int64);
@@ -896,7 +924,7 @@ var
   St: TCtxStmt;
 begin
   Result := 0;
-  St := FDb.Prepare('SELECT value FROM meta WHERE key = ?');
+  St := FDb.Prepare('SELECT value FROM meta WHERE key = ? AND dir = :dir');
   try
     St.Bind(1, Key);
     if St.Step then Result := StrToInt64Def(St.Str(0), 0);
@@ -905,11 +933,130 @@ begin
   end;
 end;
 
+{ the present generation of this job's tool (0 none) }
+function TTagJob.OwnGen: Int64;
+begin
+  Result := MetaInt('tags_gen_' + FTool);
+end;
+
+{ the tool's own generation, else another tool's (0: no tags at all) }
+function TTagJob.AnyGen: Int64;
+var
+  St: TCtxStmt;
+begin
+  Result := OwnGen;
+  if Result > 0 then Exit;
+  St := FDb.Prepare('SELECT MAX(CAST(value AS INTEGER)) FROM meta WHERE key LIKE ''tags_gen_%''' +
+    ' AND dir = :dir');
+  try
+    if St.Step and not St.IsNull(0) then Result := St.Int(0);
+  finally
+    St.Free;
+  end;
+end;
+
+{ a generation no tool uses and no rows have }
+function TTagJob.NextGen: Int64;
+var
+  St: TCtxStmt;
+begin
+  Result := 0;
+  St := FDb.Prepare('SELECT MAX(g) FROM (SELECT MAX(CAST(value AS INTEGER)) AS g FROM meta' +
+    ' WHERE key LIKE ''tags_gen_%'' AND dir = :dir UNION ALL SELECT MAX(gen) FROM tag_files' +
+    ' WHERE dir = :dir UNION ALL SELECT MAX(gen) FROM tags WHERE dir = :dir)');
+  try
+    if St.Step and not St.IsNull(0) then Result := St.Int(0);
+  finally
+    St.Free;
+  end;
+  Inc(Result);
+end;
+
+{ the generations to keep, as SQL: every tool's present one, and Extra }
+function TTagJob.KeptGens(Extra: Int64): string;
+var
+  St: TCtxStmt;
+begin
+  Result := IntToStr(Extra);
+  St := FDb.Prepare('SELECT CAST(value AS INTEGER) FROM meta WHERE key LIKE ''tags_gen_%''' +
+    ' AND dir = :dir');
+  try
+    while St.Step do Result := Result + ', ' + IntToStr(St.Int(0));
+  finally
+    St.Free;
+  end;
+end;
+
+{ the files of Paths (relative) lose their tags in every set but Gen's:
+  Gen's are newer }
+procedure TTagJob.DropFromOthers(Gen: Int64; Paths: TStrings);
+var
+  St, Del: TCtxStmt;
+  I: Integer;
+begin
+  if Paths.Count = 0 then Exit;
+  St := FDb.Prepare('SELECT gen, id FROM tag_files WHERE path = ? AND gen <> ? AND gen IN' +
+    ' (SELECT CAST(value AS INTEGER) FROM meta WHERE key LIKE ''tags_gen_%'' AND dir = :dir)' +
+    ' AND dir = :dir');
+  Del := FDb.Prepare('DELETE FROM tags WHERE gen = ? AND file = ? AND dir = :dir');
+  try
+    for I := 0 to Paths.Count - 1 do
+    begin
+      St.Reset;
+      St.Bind(1, Paths[I]);
+      St.Bind(2, Gen);
+      while St.Step do
+      begin
+        Del.Reset;
+        Del.Bind(1, St.Int(0));
+        Del.Bind(2, St.Int(1));
+        Del.Step;
+      end;
+    end;
+  finally
+    St.Free;
+    Del.Free;
+  end;
+end;
+
+{ how long this whole tree took, for FasterTool: in the central otb.db,
+  whichever store the tags are in (it is about the machine) }
+procedure TTagJob.RecordRun;
+var
+  Db: TCtxDb;
+  St: TCtxStmt;
+begin
+  try
+    Db := OpenCentralDb(False);
+    if Db = nil then Exit;
+    try
+      St := Db.Prepare('INSERT INTO tag_runs (path, tool, files, tags, ms, threads, at)' +
+        ' VALUES (?,?,?,?,?,?,?)');
+      try
+        St.Bind(1, DirKey(FDir));
+        St.Bind(2, FTool);
+        St.Bind(3, Int64(FFiles));
+        St.Bind(4, Int64(FCount));
+        St.Bind(5, Int64(GetTickCount64 - FStart));
+        St.Bind(6, Int64(Max(FThreads, 1)));
+        St.Bind(7, FormatDateTime('yyyy-mm-dd hh:nn:ss', Now));
+        St.Step;
+      finally
+        St.Free;
+      end;
+    finally
+      Db.Free;
+    end;
+  except
+    // only a record
+  end;
+end;
+
 procedure TTagJob.SetMeta(const Key, Value: string);
 var
   St: TCtxStmt;
 begin
-  St := FDb.Prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)');
+  St := FDb.Prepare('INSERT OR REPLACE INTO meta (key, value, dir) VALUES (?,?,:dir)');
   try
     St.Bind(1, Key);
     St.Bind(2, Value);
@@ -972,31 +1119,34 @@ begin
   end;
 end;
 
-{ deletes every generation but Keep, a bit at a time }
+{ deletes every generation of the directory but Keep and the tools' present
+  ones, a bit at a time }
 procedure TTagJob.Purge(Keep: Int64);
 var
   St: TCtxStmt;
   More: Boolean;
+  Kept: string;
 begin
+  Kept := KeptGens(Keep);
   repeat
     if FQuit then Exit;   // the next job does it
     FDb.Exec(Format('DELETE FROM tags WHERE rowid IN (SELECT rowid FROM tags' +
-      ' WHERE gen <> %d LIMIT %d)', [Keep, BatchSize]));
-    St := FDb.Prepare('SELECT 1 FROM tags WHERE gen <> ? LIMIT 1');
+      ' WHERE dir = :dir AND gen NOT IN (%s) LIMIT %d)', [Kept, BatchSize]));
+    St := FDb.Prepare(Format('SELECT 1 FROM tags WHERE dir = :dir AND gen NOT IN (%s) LIMIT 1', [Kept]));
     try
-      St.Bind(1, Keep);
       More := St.Step;
     finally
       St.Free;
     end;
     Sleep(2);
   until not More;
-  FDb.Exec(Format('DELETE FROM tag_files WHERE gen <> %d', [Keep]));
+  FDb.Exec(Format('DELETE FROM tag_files WHERE dir = :dir AND gen NOT IN (%s)', [Kept]));
 end;
 
 const
   InsertTag = 'INSERT INTO tags (gen, file, name, pattern, whole, kind, scope, signature,' +
-    ' line, end_line) VALUES (?,?,?,?,?,?,?,?,?,?)';
+    ' line, end_line, dir) VALUES (?,?,?,?,?,?,?,?,?,?,:dir)';
+  InsertTagFile = 'INSERT INTO tag_files (gen, id, path, dir) VALUES (?,?,?,:dir)';
 
 procedure BindTag(St: TCtxStmt; Gen, Id: Int64; const E: TTagEntry);
 begin
@@ -1072,19 +1222,19 @@ var
   end;
 
 begin
-  Cur := MetaInt('tags_gen');
+  Cur := OwnGen;
   Purge(Cur);    // what a job that died left
   if FStop then
   begin
     FStopped := True;
     Exit;
   end;
-  Gen := Cur + 1;
+  Gen := NextGen;
   FCount := 0;
   Pending := 0;
   NextId := 0;
   St := FDb.Prepare(InsertTag);
-  SF := FDb.Prepare('INSERT INTO tag_files (gen, id, path) VALUES (?,?,?)');
+  SF := FDb.Prepare(InsertTagFile);
   try
     if Old <> nil then Put(Old, True);
     for I := 0 to High(News) do
@@ -1102,7 +1252,7 @@ begin
     Exit;
   end;
   if Pending = 0 then FDb.Exec('BEGIN IMMEDIATE');
-  SetMeta('tags_gen', IntToStr(Gen));
+  SetMeta('tags_gen_' + FTool, IntToStr(Gen));
   SetMeta('tags_stamp', NewStamp);
   SetMeta('tags_time', IntToStr(FTimeStart));   // the whole tree is as of then
   FDb.Exec('COMMIT');
@@ -1118,14 +1268,14 @@ var
   Gen, Cur: Int64;
   J, Lo, Offset: Integer;
 begin
-  Cur := MetaInt('tags_gen');
+  Cur := OwnGen;
   Purge(Cur);    // what a job that died left
   if FStop then
   begin
     FStopped := True;
     Exit;
   end;
-  Gen := Cur + 1;
+  Gen := NextGen;
   FCount := 0;
   FFiles := 0;
   Offset := 0;
@@ -1137,14 +1287,14 @@ begin
       ''' AS part');
     try
       FDb.Exec('BEGIN IMMEDIATE');
-      FDb.Exec(Format('INSERT INTO tag_files (gen, id, path) SELECT %d, id + %d, path FROM part.f',
+      FDb.Exec(Format('INSERT INTO tag_files (dir, gen, id, path) SELECT :dir, %d, id + %d, path FROM part.f',
         [Gen, Offset]));
       FDb.Exec('COMMIT');
       Lo := 0;
       while (Lo < Res[J].Count) and not FStop do
       begin
         FDb.Exec('BEGIN IMMEDIATE');
-        FDb.Exec(Format('INSERT INTO tags (gen, file, %s) SELECT %d, file + %d, %s FROM part.t' +
+        FDb.Exec(Format('INSERT INTO tags (dir, gen, file, %s) SELECT :dir, %d, file + %d, %s FROM part.t' +
           ' WHERE rowid > %d AND rowid <= %d', [Cols, Gen, Offset, Cols, Lo, Lo + BatchSize]));
         FDb.Exec('COMMIT');
         Inc(Lo, BatchSize);
@@ -1164,11 +1314,12 @@ begin
     Exit;
   end;
   FDb.Exec('BEGIN IMMEDIATE');
-  SetMeta('tags_gen', IntToStr(Gen));
+  SetMeta('tags_gen_' + FTool, IntToStr(Gen));
   SetMeta('tags_stamp', NewStamp);
   SetMeta('tags_time', IntToStr(FTimeStart));   // the whole tree is as of then
   FDb.Exec('COMMIT');
   Purge(Gen);
+  RecordRun;
 end;
 
 { New's files in place of what the present generation has of them }
@@ -1180,10 +1331,11 @@ var
   I: Integer;
   NextId, Id: Int64;
   S: string;
+  Rel: TStringList;
 
   procedure Clear(AId: Int64);
   begin
-    FDb.Exec(Format('DELETE FROM tags WHERE gen = %d AND file = %d', [Gen, AId]));
+    FDb.Exec(Format('DELETE FROM tags WHERE dir = :dir AND gen = %d AND file = %d', [Gen, AId]));
   end;
 
 begin
@@ -1194,7 +1346,7 @@ begin
     SetLength(Map, New.FileCount);
     FDb.Exec('BEGIN IMMEDIATE');
     try
-      St := FDb.Prepare('SELECT id, path FROM tag_files WHERE gen = ?');
+      St := FDb.Prepare('SELECT id, path FROM tag_files WHERE gen = ? AND dir = :dir');
       try
         St.Bind(1, Gen);
         while St.Step do
@@ -1214,7 +1366,7 @@ begin
           Clear(Id);
           if not FileExists(FClear[I]) then
           begin
-            FDb.Exec(Format('DELETE FROM tag_files WHERE gen = %d AND id = %d', [Gen, Id]));
+            FDb.Exec(Format('DELETE FROM tag_files WHERE dir = :dir AND gen = %d AND id = %d', [Gen, Id]));
             Ids.Remove(RelPath(FClear[I]));
           end;
         end;
@@ -1227,7 +1379,7 @@ begin
         begin
           Inc(NextId);
           Id := NextId;
-          St := FDb.Prepare('INSERT INTO tag_files (gen, id, path) VALUES (?,?,?)');
+          St := FDb.Prepare(InsertTagFile);
           try
             St.Bind(1, Gen);
             St.Bind(2, Id);
@@ -1245,6 +1397,16 @@ begin
           BindTag(St, Gen, Map[New.FileIdOf(I)], New.Entry(I));
       finally
         St.Free;
+      end;
+      // the other tool's tags of these files are older now
+      Rel := TStringList.Create;
+      try
+        for I := 0 to New.FileCount - 1 do Rel.Add(RelPath(New.FileOfId(I)));
+        for I := 0 to FClear.Count - 1 do Rel.Add(RelPath(FClear[I]));
+        if FOnly <> '' then Rel.Add(RelPath(FOnly));
+        DropFromOthers(Gen, Rel);
+      finally
+        Rel.Free;
       end;
       SetMeta('tags_stamp', NewStamp);
       FDb.Exec('COMMIT');
@@ -1282,7 +1444,7 @@ begin
   Changed := TStringList.Create;
   try
     FDb.BusyTimeout(20000);
-    Gen := MetaInt('tags_gen');
+    Gen := AnyGen;
     if Gen <= 0 then
     begin
       FSkipped := True;
@@ -1298,9 +1460,9 @@ begin
         FSkipped := True;
         Exit;
       end;
-      St := FDb.Prepare('SELECT path FROM tag_files WHERE gen = ?');
+      St := FDb.Prepare('SELECT DISTINCT path FROM tag_files WHERE gen IN (SELECT CAST(value AS' +
+        ' INTEGER) FROM meta WHERE key LIKE ''tags_gen_%'' AND dir = :dir) AND dir = :dir');
       try
-        St.Bind(1, Gen);
         while St.Step do Known.Add(AbsPath(St.Str(0)));
       finally
         St.Free;
@@ -1431,7 +1593,7 @@ begin
     raise Exception.CreateFmt('Cannot write %s.', [ContextDbOf(FDir)]);
   try
     FDb.BusyTimeout(20000);
-    Gen := MetaInt('tags_gen');
+    Gen := AnyGen;
     if FKind = jkTree then
       WriteParts(Parts)
     else if Gen > 0 then
@@ -1455,7 +1617,9 @@ end;
 procedure TTagJob.Execute;
 begin
   try
-    if FNoTool <> '' then
+    if FSkipped then
+      // a second set whose tool is not there
+    else if FNoTool <> '' then
       FError := FNoTool
     else if not TakeLock then
       FLocked := True
@@ -1488,27 +1652,19 @@ begin
   if N < 0 then Result := '-' + Result;
 end;
 
-{ how long it took, a little proudly: "Tagged 12,345 symbols in 210 files
-  in 0.84 s (14,696 tags/s) - <where>" }
+{ what was tagged and how long it took: "Tagged 12,345 symbols across 210
+  files in 0.84 s (<where>)" }
 function TagBrag(J: TTagJob; const Where: string): string;
 var
-  Secs: Double;
   T: string;
 begin
-  Secs := Max(J.FTook, 1) / 1000;
   if J.FTook < 1000 then T := Format('%d ms', [Max(J.FTook, 1)])
-  else T := Format('%.2f s', [Secs]);
+  else T := Format('%.2f s', [J.FTook / 1000]);
   Result := Format('Tagged %s symbols', [Thousands(J.FCount)]);
   if J.FFiles > 0 then Result := Result + Format(' across %s files', [Thousands(J.FFiles)]);
   Result := Result + ' in ' + T;
-  if J.FTagger <> nil then Result := Result + ' with tree-sitter (no ctags)';
-  if J.FThreads > 1 then Result := Result + Format(' on %d threads', [J.FThreads]);
-  if J.FCount > 0 then
-    Result := Result + Format(' - %s tags/s', [Thousands(Round(J.FCount / Secs))]);
-  if J.FTook < 1000 then Result := Result + '. (Blink and you missed it)'
-  else if J.FCount / Secs > 50000 then Result := Result
-  else Result := Result + '.';
-  Result := Result + '  (' + Where + ')';
+  if J.FTagger <> nil then Result := Result + ' with tree-sitter';
+  Result := Result + '.  (' + Where + ')';
 end;
 
 { ---- one at a time ---- }
@@ -1529,6 +1685,8 @@ end;
 
 procedure StartJob(Kind: TJobKind; const Dir, Args, Only: string; Auto, Background: Boolean;
   Q: TQueued = nil);
+var
+  Tool, Why: string;
 begin
   ContextAvailable;   // the library is loaded here, not in the thread
   Job := TTagJob.Create(True);
@@ -1543,27 +1701,91 @@ begin
   Job.FAuto := Auto;
   Job.FBackground := Background;
   Job.FCmd := CtagsCmd;
-  if not CtagsFound then
+  Job.FSecond := (Q <> nil) and Q.Second;
+  // the tool: as asked, else for a whole tree the one that has been faster,
+  // else ctags when it is there
+  if (Q <> nil) and (Q.Tool <> '') then Tool := Q.Tool
+  else if Kind = jkTree then Tool := FasterTool(Dir)
+  else Tool := ToolCtags;
+  if (Tool = ToolCtags) and not CtagsFound then
   begin
-    // no ctags: tree-sitter (grammars and queries loaded here, on the main thread)
+    if Job.FSecond then Job.FSkipped := True;
+    Tool := ToolTreeSitter;
+  end;
+  if (Tool = ToolTreeSitter) and not Job.FSkipped then
+  begin
+    // grammars and queries loaded here, on the main thread
     Job.FTagger := TTSTagger.Create;
     if not Job.FTagger.Usable then
     begin
-      // not ctags then either: it is not there
-      Job.FNoTool := Format('%s was not found, and tree-sitter cannot make them: %s',
-        [CtagsProgram, Job.FTagger.Why]);
+      Why := Job.FTagger.Why;
       FreeAndNil(Job.FTagger);
+      if Job.FSecond then
+        Job.FSkipped := True
+      else if CtagsFound then
+        Tool := ToolCtags
+      else
+        // not ctags then either: it is not there
+        Job.FNoTool := Format('%s was not found, and tree-sitter cannot make them: %s',
+          [CtagsProgram, Why]);
     end;
   end;
+  Job.FTool := Tool;
   Job.FLock := THandle(-1);
-  // the lock and the working files are the directory's own
-  CleanContextTemp(Dir);
-  Job.FLockName := ContextFolder(Dir, True);
-  if Job.FLockName <> '' then Job.FLockName := Job.FLockName + PathDelim + 'taggen.lock';
-  Job.FTemp := IncludeTrailingPathDelimiter(ContextTempDir(Dir)) +
+  Job.FLockName := TagLockFile(Dir);
+  Job.FTemp := IncludeTrailingPathDelimiter(WorkTempDir(CtagsProgram)) +
     Format('tags-%d-%d.tmp', [GetProcessID, GetTickCount64]);
   Job.FStart := GetTickCount64;
   Job.Start;
+end;
+
+function FasterTool(const Dir: string): string;
+var
+  Db: TCtxDb;
+  St: TCtxStmt;
+  Costs: array[0..1] of Double;   // ctags, tree-sitter: ms per file, all threads
+  Pass: Integer;
+
+  function Read(const Where: string): Boolean;
+  begin
+    Costs[0] := -1;
+    Costs[1] := -1;
+    St := Db.Prepare('SELECT tool, AVG(c) FROM (SELECT tool, ms * 1.0 * MAX(threads, 1) /' +
+      ' MAX(files, 1) AS c, ROW_NUMBER() OVER (PARTITION BY tool ORDER BY rowid DESC) AS n' +
+      ' FROM tag_runs WHERE files > 0' + Where + ') WHERE n <= 10 GROUP BY tool');
+    if Where <> '' then St.Bind(1, DirKey(Dir));
+    try
+      while St.Step do
+        if St.Str(0) = ToolCtags then Costs[0] := St.Flt(1)
+        else if St.Str(0) = ToolTreeSitter then Costs[1] := St.Flt(1);
+    finally
+      St.Free;
+    end;
+    Result := (Costs[0] >= 0) and (Costs[1] >= 0);
+  end;
+
+begin
+  Result := ToolCtags;
+  try
+    Db := OpenCentralDb(True);
+    if Db = nil then Exit;
+    try
+      for Pass := 0 to 1 do
+      begin
+        if Pass = 0 then
+        begin
+          if not Read(' AND path = ?') then Continue;
+        end
+        else if not Read('') then Exit;
+        if Costs[1] < Costs[0] then Result := ToolTreeSitter;
+        Exit;
+      end;
+    finally
+      Db.Free;
+    end;
+  except
+    // no history yet
+  end;
 end;
 
 { frees the finished job; Source is told of }
@@ -1574,10 +1796,30 @@ begin
   J.WaitFor;
   if (J.FError = '') and not (J.FStopped or J.FSkipped or J.FLocked) and not Closing then
   begin
-    RememberTagFile(ContextDbOf(J.FDir));
-    ForgetTagIndex(ContextDbOf(J.FDir));
-    if Assigned(OnTagsWritten) then OnTagsWritten(ContextDbOf(J.FDir));
+    InterLockedIncrement(ContextEpoch);
+    ForgetTagIndex(TagSourceName(J.FDir));
+    if Assigned(OnTagsWritten) then OnTagsWritten(TagSourceName(J.FDir));
   end;
+end;
+
+{ a whole tree was tagged by one tool: the other, when it is there, adds
+  its set in the background }
+procedure QueueOther(J: TTagJob);
+var
+  Q: TQueued;
+begin
+  if Closing or J.FSecond or (J.FKind <> jkTree) or (J.FError <> '') or J.FStopped or
+    J.FSkipped or J.FLocked then Exit;
+  Q := TQueued.Create(jkTree, J.FDir);
+  if J.FTool = ToolCtags then Q.Tool := ToolTreeSitter else Q.Tool := ToolCtags;
+  Q.Second := True;
+  Queue.Add(Q);
+  NeedTicker;
+end;
+
+function ToolName(const Tool: string): string;
+begin
+  if Tool = ToolTreeSitter then Result := 'tree-sitter' else Result := 'ctags';
 end;
 
 procedure LogQuiet(const S: string);
@@ -1593,6 +1835,7 @@ begin
   if (Job = nil) or not Job.FBackground or not Job.FOver then Exit;
   EndJob(J);
   try
+    QueueOther(J);
     if J.FLocked then
     begin
       // another otb is tagging this directory: later
@@ -1604,6 +1847,15 @@ begin
       end;
     end
     else if J.FSkipped then
+    else if J.FSecond then
+    begin
+      // the other tool's set: quietly
+      if J.FStopped then
+      else if J.FError <> '' then
+        LogQuiet('Tags from ' + ToolName(J.FTool) + ' not added: ' + J.FError + '  (' + J.FDir + ')')
+      else
+        LogQuiet('Added ' + ToolName(J.FTool) + '''s set: ' + TagBrag(J, J.FDir));
+    end
     else if (J.FQueued <> nil) and (J.FQueued.Kind in [jkFiles, jkRefresh]) then
     begin
       // keeping tags up to date: quietly, in the Messages tab
@@ -1638,26 +1890,36 @@ begin
     if Job.FStop then S := 'Stopping tags...'
     else if Job.FKind <> jkTree then S := 'Updating tags...'
     else if (Job.FQueued <> nil) and (Job.FQueued.Kind = jkRefresh) then S := 'Updating tags...'
+    else if Job.FSecond then S := 'Adding ' + ToolName(Job.FTool) + ' tags...'
     else S := 'Generating tags...';
   end;
   MainForm.ShowActivity(S);
 end;
 
+procedure Advance; forward;
+
 procedure TTagTimer.Tick(Sender: TObject);
-var
-  Q: TQueued;
-  I: Integer;
-  T: QWord;
 begin
   if Closing then Exit;
   ShowTagStatus;   // also while a command or a prompt is running
   if not MainForm.Idle then Exit;
   if (Job <> nil) and Job.FBackground and Job.FBegan and not Job.FOver and not Job.FTold and
-    (Job.FKind = jkTree) and ((Job.FQueued = nil) or (Job.FQueued.Kind = jkTree)) then
+    (Job.FKind = jkTree) and not Job.FSecond and ((Job.FQueued = nil) or (Job.FQueued.Kind = jkTree)) then
   begin
     Job.FTold := True;
     Msg('Generating tags for ' + Job.FDir + ' in the background...');
   end;
+  Advance;
+  Timer.Enabled := (Job <> nil) or (Queue.Count > 0);
+end;
+
+{ the finished background job reaped, the next queued one started }
+procedure Advance;
+var
+  Q: TQueued;
+  I: Integer;
+  T: QWord;
+begin
   Reap;
   T := GetTickCount64;
   if (Job = nil) and (T >= NextTry) then
@@ -1670,7 +1932,21 @@ begin
       else StartJob(Q.Kind, Q.Dir, '', '', False, True, Q);
       Break;
     end;
-  Timer.Enabled := (Job <> nil) or (Queue.Count > 0);
+end;
+
+function WaitTags(Ms: Integer): Boolean;
+var
+  Until_: QWord;
+begin
+  Until_ := GetTickCount64 + QWord(Max(Ms, 0));
+  repeat
+    if (Job = nil) and (Queue.Count = 0) then Exit(True);
+    Advance;
+    ShowTagStatus;
+    MainForm.PumpMessages;
+    Sleep(10);
+  until (GetTickCount64 >= Until_) or Closing;
+  Result := (Job = nil) and (Queue.Count = 0);
 end;
 
 { the queued job of that kind for Dir (nil none) }
@@ -1696,7 +1972,15 @@ procedure Enqueue(const Dir: string; Auto: Boolean);
 var
   Q: TQueued;
 begin
-  if Closing or (Queued(jkTree, Dir) <> nil) then Exit;
+  if Closing then Exit;
+  Q := Queued(jkTree, Dir);
+  if (Q <> nil) and not Q.Second then Exit;
+  if Q <> nil then
+  begin
+    // the whole tree again: both sets anew
+    Queue.Remove(Q);
+    Q.Free;
+  end;
   if (Job <> nil) and not Job.FOver and (Job.FDir = Dir) and (Job.FKind = jkTree) then Exit;
   Q := TQueued.Create(jkTree, Dir);
   Q.Auto := Auto;
@@ -1803,7 +2087,7 @@ begin
   Home := IncludeTrailingPathDelimiter(ExpandFileName(GetUserDir));
   if (D = '') or AnsiStartsStr(IncludeTrailingPathDelimiter(D), Home) or
     (ExtractFileDir(D) = D) then Exit;
-  if not DirectoryExists(D) or not DirectoryIsWritable(D) then Exit;
+  if not DirectoryExists(D) then Exit;
   Enqueue(D, True);
 end;
 
@@ -1832,6 +2116,7 @@ begin
   end;
   EndJob(J);
   try
+    QueueOther(J);
     if J.FLocked then Fail('Another otb is generating the tags of ' + Dir + '; try again when it is done.');
     if J.FError <> '' then Fail(J.FError);
     if J.FStopped then
@@ -1840,7 +2125,7 @@ begin
       Exit(-1);
     end;
     Result := J.FCount;
-    Msg(TagBrag(J, ContextDbOf(Dir)));
+    Msg(TagBrag(J, Dir));
   finally
     J.Free;
   end;
@@ -1874,32 +2159,25 @@ function DbFileTagNames(const Db, FileName: string): TStringArray;
 var
   C: TCtxDb;
   St: TCtxStmt;
-  Gen: Int64;
   N: Integer;
 begin
   Result := nil;
-  if not FileExists(Db) or not ContextAvailable then Exit;
+  if not ContextAvailable then Exit;
   try
-    C := TCtxDb.OpenRead(Db);
+    C := OpenContextRead(TagSourceDir(Db));
   except
     Exit;
   end;
+  if C = nil then Exit;
   try
     try
-      St := C.Prepare('SELECT value FROM meta WHERE key = ''tags_gen''');
+      // the file's ids first, then its rows by the (dir, gen, file) index;
+      // every tool's present set
+      St := C.Prepare('SELECT t.name FROM tag_files f JOIN tags t ON t.dir = f.dir AND' +
+        ' t.gen = f.gen AND t.file = f.id WHERE f.path = ? AND f.gen IN (SELECT CAST(value AS' +
+        ' INTEGER) FROM meta WHERE key LIKE ''tags_gen_%'' AND dir = :dir) AND f.dir = :dir');
       try
-        if not St.Step then Exit;
-        Gen := StrToInt64Def(St.Str(0), 0);
-      finally
-        St.Free;
-      end;
-      // the file's id first, then its rows by the (gen, file) index
-      St := C.Prepare('SELECT name FROM tags WHERE gen = ?1 AND file =' +
-        ' (SELECT id FROM tag_files WHERE gen = ?2 AND path = ?3)');
-      try
-        St.Bind(1, Gen);
-        St.Bind(2, Gen);
-        St.Bind(3, DbRelPath(TagSourceDir(Db), FileName));
+        St.Bind(1, DbRelPath(TagSourceDir(Db), FileName));
         N := 0;
         while St.Step do
         begin
@@ -1920,7 +2198,7 @@ begin
 end;
 
 function SaveFileTags(const Db, FileName: string; const Tags: TTagEntries;
-  out Err: string): Boolean;
+  const Tool: string; out Err: string): Boolean;
 var
   Dir, Rel: string;
   C: TCtxDb;
@@ -1940,7 +2218,7 @@ begin
   C := OpenContextDb(Dir, False);
   if C = nil then
   begin
-    Err := 'cannot open ' + Db;
+    Err := 'no tags for ' + Dir + ' in ' + ContextDbOf(Dir);
     Exit;
   end;
   try
@@ -1948,21 +2226,34 @@ begin
       C.BusyTimeout(5000);
       C.Exec('BEGIN IMMEDIATE');
       try
-        St := C.Prepare('SELECT value FROM meta WHERE key = ''tags_gen''');
+        // the tool's own set, else the one there is
+        Gen := 0;
+        St := C.Prepare('SELECT CAST(value AS INTEGER) FROM meta WHERE key = ? AND dir = :dir');
         try
-          if St.Step then Gen := StrToInt64Def(St.Str(0), 0) else Gen := 0;
+          St.Bind(1, 'tags_gen_' + Tool);
+          if St.Step then Gen := St.Int(0);
         finally
           St.Free;
         end;
         if Gen <= 0 then
         begin
-          Err := 'no tags in ' + Db;
+          St := C.Prepare('SELECT MAX(CAST(value AS INTEGER)) FROM meta WHERE key LIKE' +
+            ' ''tags_gen_%'' AND dir = :dir');
+          try
+            if St.Step and not St.IsNull(0) then Gen := St.Int(0);
+          finally
+            St.Free;
+          end;
+        end;
+        if Gen <= 0 then
+        begin
+          Err := 'no tags for ' + Dir;
           C.Exec('ROLLBACK');
           Exit;
         end;
         Rel := DbRelPath(Dir, FileName);
         Id := 0;
-        St := C.Prepare('SELECT id FROM tag_files WHERE gen = ? AND path = ?');
+        St := C.Prepare('SELECT id FROM tag_files WHERE gen = ? AND path = ? AND dir = :dir');
         try
           St.Bind(1, Gen);
           St.Bind(2, Rel);
@@ -1973,7 +2264,7 @@ begin
         if Id = 0 then
         begin
           // a file new to the tags
-          St := C.Prepare('SELECT COALESCE(MAX(id), 0) + 1 FROM tag_files WHERE gen = ?');
+          St := C.Prepare('SELECT COALESCE(MAX(id), 0) + 1 FROM tag_files WHERE gen = ? AND dir = :dir');
           try
             St.Bind(1, Gen);
             St.Step;
@@ -1981,7 +2272,7 @@ begin
           finally
             St.Free;
           end;
-          St := C.Prepare('INSERT INTO tag_files (gen, id, path) VALUES (?,?,?)');
+          St := C.Prepare(InsertTagFile);
           try
             St.Bind(1, Gen);
             St.Bind(2, Id);
@@ -1991,10 +2282,15 @@ begin
             St.Free;
           end;
         end;
-        St := C.Prepare('DELETE FROM tags WHERE gen = ? AND file = ?');
+        // this file's tags in every set go: the new ones replace them
+        St := C.Prepare('DELETE FROM tags WHERE (gen = ? AND file = ? OR gen <> ? AND' +
+          ' (gen, file) IN (SELECT gen, id FROM tag_files WHERE path = ? AND dir = :dir))' +
+          ' AND dir = :dir');
         try
           St.Bind(1, Gen);
           St.Bind(2, Id);
+          St.Bind(3, Gen);
+          St.Bind(4, Rel);
           St.Step;
         finally
           St.Free;
@@ -2006,7 +2302,7 @@ begin
           St.Free;
         end;
         // readers see the change: their key of this source moves on
-        St := C.Prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (''tags_stamp'', ?)');
+        St := C.Prepare('INSERT OR REPLACE INTO meta (key, value, dir) VALUES (''tags_stamp'', ?, :dir)');
         try
           St.Bind(1, NewStamp);
           St.Step;
@@ -2014,6 +2310,7 @@ begin
           St.Free;
         end;
         C.Exec('COMMIT');
+        InterLockedIncrement(ContextEpoch);
         Result := True;
       except
         C.Exec('ROLLBACK');

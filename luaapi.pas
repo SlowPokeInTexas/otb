@@ -2402,6 +2402,14 @@ begin
   Result := 1;
 end;
 
+{ app.wait_tags([ms]) -> true once no tags are being made or waiting to be
+  (background jobs run meanwhile), false when ms (default 60000) ran out }
+function app_wait_tags(L: Plua_State): Integer;
+begin
+  PushBool(L, WaitTags(OptInt(L, 1, 60000)));
+  Result := 1;
+end;
+
 { app.stop_tags() -> true, or false when no tags were being generated }
 function app_stop_tags(L: Plua_State): Integer;
 begin
@@ -3360,15 +3368,17 @@ begin
   Result := 1;
 end;
 
-{ app.context_db([dir]) -> the context database of dir (the session
-  directory by default) }
+{ app.context_db([dir]) -> the database the context of dir (the session
+  directory by default) is kept in (its .otb folder's, or the central one:
+  the context_store setting), and the key dir is kept under in it }
 function app_context_db(L: Plua_State): Integer;
 var
   D: string;
 begin
   D := OptStr(L, 1, SessionDir);
   PushStr(L, ContextDbOf(ExpandFileName(D)));
-  Result := 1;
+  PushStr(L, DirKey(ExpandFileName(D)));
+  Result := 2;
 end;
 
 function app_reload(L: Plua_State): Integer;
@@ -4942,6 +4952,7 @@ begin
   H.RegisterFunc('app', 'stop_tags', @app_stop_tags);
   H.RegisterFunc('app', 'tag_search', @app_tag_search);
   H.RegisterFunc('app', 'tag_lookup', @app_tag_lookup);
+  H.RegisterFunc('app', 'wait_tags', @app_wait_tags);
   H.RegisterFunc('app', 'file_tags', @app_file_tags);
   H.RegisterFunc('app', 'tag_preview', @app_tag_preview);
   H.RegisterFunc('app', 'tag_goto', @app_tag_goto);

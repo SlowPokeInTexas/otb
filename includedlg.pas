@@ -2,7 +2,7 @@ unit includedlg;
 
 { Project > C/C++ Include Directories (include_dirs): the current project's
   include directories (includes.pas) as a list to tick and untick, add to,
-  remove from and scan again. OK saves them in <project>/.otb/includes and
+  remove from and scan again. OK saves them with the project's context and
   restarts the project's language server (clangd), which then gets them. }
 
 {$mode objfpc}{$H+}

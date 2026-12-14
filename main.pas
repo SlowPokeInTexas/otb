@@ -385,7 +385,7 @@ procedure PrepareModal(F: TForm);
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF} welcome, diagnostics, luaapi, appearance, about, lsp, commands, defaults, edcore, cmdbrief, cmdextra, cmdtools, cmddlg,
+  {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF} welcome, ctxnotice, diagnostics, luaapi, appearance, about, lsp, commands, defaults, edcore, cmdbrief, cmdextra, cmdtools, cmddlg,
   cmdemul, keymaps, cmdmdi, cmdfold, context, plugins, languages, folding,
   projpane, gutter, msgpane, outline, filewatch, instance, openfiles, taggen, tagfresh, settings, bracenav,
   extdeps, bigfold, viewtabs, viewcmds, SynEditTypes{$IFDEF LCLGTK2}, gtk2{$ENDIF};
@@ -565,9 +565,10 @@ begin
   PromptLabel.Font.Color := clBlack;
 
   OnLanguagesChanged := @LanguagesChanged;
-  // editing context: .otb/context.db here and next to each file
+  // editing context: kept in otb.db (context.pas), under this directory and
+  // each file's
   SessionDir := GetCurrentDir;
-  CleanContextTemp(SessionDir);   // working files a crashed otb left
+  CleanWorkTemp;   // working files a crashed otb left
   // the project pane, left of every editing window
   ProjectPane := TProjectPane.CreatePane(Self, Self);
   ProjectPane.SetRoot(SessionDir);
@@ -581,6 +582,13 @@ begin
   MessagePane.LoadState;
   for I := 1 to ParamCount do
     if ParamStr(I) = '--no-context' then ContextEnabled := False;
+  // .otb folders (otb before 0.0.1.22) here, above here and where tags were
+  // made move into otb.db; the notice comes once the window is up
+  try
+    MigrateLegacyAbove(SessionDir);
+    MigrateRemembered;
+  except
+  end;
   // the size and place it had when last closed here
   try
     RestoreMainWindow;
@@ -664,6 +672,7 @@ begin
   begin
     MaybeShowWelcome;
     MaybeCheckExternal;
+    MaybeShowContextNotice;
   end;
 end;
 
@@ -3184,6 +3193,7 @@ begin
   Result := FBuffers.OpenFile(FileName);
   if WasOpen then Exit;
   LoadFileContext(Result);
+  ReportMigrations;   // a .otb folder met for the first time: say so
   // how long it took, said once the command is done (several: together)
   Inc(FOpenUs, MicroNow - T0);
   Inc(FOpenCount);
@@ -3225,9 +3235,7 @@ begin
       Size(FOpenBytes), Took(FOpenUs)])
   else
     S := Format('%d files opened in %s', [FOpenCount, Took(FOpenUs)]);
-  if FOpenUs < 5000 then S := S + '. Instant.'
-  else if FOpenUs < 50000 then S := S + '. Quick!'
-  else S := S + '.';
+  S := S + '.';
   if (MsgLabel.Caption <> FOpenMsg) and (Trim(MsgLabel.Caption) <> '') then
     S := MsgLabel.Caption + '   [' + S + ']';
   FOpenCount := 0;

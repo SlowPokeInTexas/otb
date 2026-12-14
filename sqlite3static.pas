@@ -75,6 +75,7 @@ function sqlite3_bind_text(stmt: psqlite3_stmt; idx: cint; value: PChar; n: cint
   destructor_: sqlite3_destructor_type): cint; cdecl; SQLEXT;
 function sqlite3_bind_int64(stmt: psqlite3_stmt; idx: cint; value: sqlite3_int64): cint; cdecl; SQLEXT;
 function sqlite3_bind_double(stmt: psqlite3_stmt; idx: cint; value: cdouble): cint; cdecl; SQLEXT;
+function sqlite3_bind_parameter_index(stmt: psqlite3_stmt; zName: PChar): cint; cdecl; SQLEXT;
 function sqlite3_step(stmt: psqlite3_stmt): cint; cdecl; SQLEXT;
 function sqlite3_reset(stmt: psqlite3_stmt): cint; cdecl; SQLEXT;
 function sqlite3_clear_bindings(stmt: psqlite3_stmt): cint; cdecl; SQLEXT;

@@ -110,7 +110,8 @@ begin
   if InList(N, BoolNames) then Kind := okBool
   else if InList(N, IntNames) then Kind := okInt
   else if InList(N, ColorNames) then Kind := okColor
-  else if (N = 'bookmarks') or (N = 'outline_mode') or (N = 'color_template') then Kind := okChoice
+  else if (N = 'bookmarks') or (N = 'outline_mode') or (N = 'color_template') or
+    (N = 'context_store') then Kind := okChoice
   else if (N = 'font_name') or (N = 'outline_ctags') then Kind := okText
   else if (N = 'message_font') or (N = 'project_font') or (N = 'dialog_font') then Kind := okFont
   else if (Copy(N, 1, 4) = 'syn_') and TokenKindFromName(Copy(N, 5, MaxInt), TK) then Kind := okStyle
@@ -160,6 +161,7 @@ begin
   else if N = 'single_instance' then Result := BoolValue(GetSingleInstance)
   else if N = 'bookmarks' then Result := BookmarkScopeNames[BookmarkScope]
   else if N = 'context' then Result := BoolValue(ContextEnabled)
+  else if N = 'context_store' then Result := StoreName
   else if N = 'gutter' then Result := BoolValue(O^.Gutter)
   else if N = 'outline' then
     Result := BoolValue((OutlineView <> nil) and not OutlineView.Collapsed and
@@ -244,6 +246,12 @@ begin
     SetBookmarkScope(BS);
   end
   else if N = 'context' then ContextEnabled := B
+  else if N = 'context_store' then
+  begin
+    if LowerCase(Value) = 'central' then SetStore(True)
+    else if LowerCase(Value) = 'local' then SetStore(False)
+    else raise Exception.Create('context_store is "local" or "central"');
+  end
   else if N = 'gutter' then O^.Gutter := B
   else if N = 'outline' then
   begin

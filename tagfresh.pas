@@ -317,8 +317,8 @@ begin
   Result := nil;
   try
     if WorkDir = '' then
-      // in the project's .otb/tmp: ctags (a snap's, say) may have a /tmp of its own
-      WorkDir := IncludeTrailingPathDelimiter(ProjectTempDir) +
+      // in otb's working folder: ctags (a snap's, say) may have a /tmp of its own
+      WorkDir := IncludeTrailingPathDelimiter(WorkTempDir(CtagsProgram)) +
         'fresh-' + IntToStr(GetProcessID);
     Dir := IncludeTrailingPathDelimiter(WorkDir) + IntToStr(NextSlot mod (MaxFresh * 2));
     Inc(NextSlot);
@@ -342,7 +342,7 @@ begin
   end;
 end;
 
-{ the nearest context database above FileName ('' none) }
+{ the nearest tags in otb.db above FileName ('' none) }
 function DbAbove(const FileName: string): string;
 var
   S: string;
@@ -356,7 +356,7 @@ end;
   cannot (no database, a large file, tags being made for the tree) }
 function SaveTags(const FileName: string): Boolean;
 var
-  Db, Src, Missing, Err, Note: string;
+  Db, Src, Missing, Err, Note, Tool: string;
   B: TBuffer;
   Tags: TTagEntries;
   T0: QWord;
@@ -374,7 +374,8 @@ begin
     Exit;
   end;
   if Src = '' then Exit;
-  if not SaveFileTags(Db, FileName, Tags, Err) then Exit;
+  if Src = 'tree-sitter' then Tool := ToolTreeSitter else Tool := ToolCtags;
+  if not SaveFileTags(Db, FileName, Tags, Tool, Err) then Exit;
   Result := True;
   ForgetBlind(FileName);
   // shown from here at once; the database is read again on a thread (a

@@ -1,34 +1,55 @@
 unit context;
 
-{ Editing context, kept in SQLite databases in hidden ".otb" directories.
+{ Editing context, kept in SQLite. Where is the user's choice (the
+  context_store option, kept in ConfigDir/context_store):
 
-  - Session: the database in the directory otb was started in holds the
-    open files, the window layout (tiles, MDI windows) and what each view
-    shows. Exiting writes it; starting otb there with no files named
-    restores it. When files are named, the session is written on exit only
-    if the windows changed (so `otb file` does not wipe a directory's
-    split layout).
-  - File context: each file's own directory holds, per file name, the
-    cursor and top line, the collapsed folds, the fold rules (regex pairs
-    and line ranges, each expanded, collapsed or hidden) and the fold regex
-    pairs a script set. It is written when the buffer is closed
-    and on exit, and read when the file is opened again. A window (the
-    Brief window area or one MDI window) split into views of that one file
-    is kept with the file too, and rebuilt when the file is named at
-    start-up.
-  - Tags: the symbols generated for the directory's tree (taggen.pas writes
-    them, tagindex.pas reads them). Rows belong to a generation; the meta
-    key tags_gen names the complete one, so new tags can be written in small
-    steps while the old ones are in use.
+  - local (the default, and how otb always worked): each directory keeps a
+    hidden ".otb" folder with a database of its own, <dir>/.otb/otb.db.
+    Instances of otb in different directories never touch the same file.
+  - central: one database for the user, otb.db in the config folder
+    (~/.config/OTB/otb.db; %LOCALAPPDATA%\OTB\otb.db on Windows), and
+    nothing is written into the directories. All instances share it: SQLite
+    lets them read at once, but writes take turns across all of them.
 
-  A directory that cannot be written to just gets no context.
+  Both are the same database: every directory otb keeps something about has
+  a row in the table dirs, keyed by its canonical path (links resolved; on
+  Windows, case folded), and everything kept about it hangs below that row.
+  Each table has a dir column naming it, and a statement names the row with
+  the parameter :dir (TCtxDb binds it), so a connection opened for a
+  directory sees only that directory's rows. A local database has just the
+  one directory.
 
-  The ".otb" folder is hidden: by its name on Linux, and by the hidden
-  attribute too where Windows programs look at it (Windows; under WSL, a
-  folder on a Windows drive such as /mnt/c), set when otb makes it. Its
-  "tmp" folder holds the working files otb hands to ctags (ContextTempDir),
-  so they stay with the project rather than in a temp folder another
-  program (a snap ctags, with a /tmp of its own) may not see. }
+  - Session: the directory otb was started in keeps the open files, the
+    window layout (tiles, MDI windows) and what each view shows. Exiting
+    writes it; starting otb there with no files named restores it. When
+    files are named, the session is written on exit only if the windows
+    changed (so `otb file` does not wipe a directory's split layout).
+  - File context: each file's directory keeps, per file name, the cursor
+    and top line, the collapsed folds, the fold rules (regex pairs and line
+    ranges, each expanded, collapsed or hidden) and the fold regex pairs a
+    script set. It is written when the buffer is closed and on exit, and
+    read when the file is opened again. A window (the Brief window area or
+    one MDI window) split into views of that one file is kept with the file
+    too, and rebuilt when the file is named at start-up.
+  - Tags: the symbols of the directory's tree, a sub-tree of the directory's
+    row (tables tag_files and tags; taggen.pas writes them, tagindex.pas
+    reads them). Rows belong to a generation; each tool that makes tags
+    (ctags, tree-sitter) has its own present one, named by the meta keys
+    tags_gen_<tool>, so new tags can be written in small steps while the
+    old ones are in use.
+  - Other per-directory values (the C/C++ include directories) are meta
+    keys of the directory.
+  - How long whole trees took to tag, per tool (tag_runs), is kept in the
+    central otb.db in either case: it is about the machine, not a directory.
+
+  Before version 0.0.1.22 a .otb folder held context.db, in an older form
+  (no dirs), and a text file "includes". MigrateLegacyAbove brings such a
+  folder up to date where it is (local), or moves it into otb.db and
+  deletes it (central; a local otb.db is moved in the same way).
+
+  Working files otb hands to ctags go in the config folder's tmp folder, or
+  for a ctags installed as a snap (which cannot see hidden folders in the
+  home directory) in that snap's own ~/snap/<name>/common/otb-tmp. }
 
 {$mode objfpc}{$H+}
 
@@ -40,8 +61,17 @@ uses
 
 const
   ContextDirName = '.otb';
-  ContextDbName = 'context.db';
-  ContextSchema = 1;
+  { the database in a .otb folder before 0.0.1.22, in the older form }
+  LegacyDbName = 'context.db';
+  { a .otb folder's database, and the central one in the config folder }
+  ContextDbName = 'otb.db';
+  { a tag source in a database is named <dir>/<otb tags>; no file has the
+    name (Windows does not allow it) }
+  TagSourceMark = '<otb tags>';
+  ContextSchema = 2;
+  { the tools that make tags, each with a generation of its own }
+  ToolCtags = 'ctags';
+  ToolTreeSitter = 'ts';
 
 var
   { the "context" option; --no-context turns it off from the start }
@@ -51,16 +81,22 @@ var
   { files were named at start-up: the session was not restored, so exiting
     writes it only when the windows changed (NoteSessionStart) }
   SessionFromFiles: Boolean = False;
+  { moves on whenever tags change or a directory's context is moved, so
+    readers that cache what the databases hold look again }
+  ContextEpoch: Integer = 0;
 
 type
   ECtxError = class(Exception);
 
   TCtxStmt = class;
 
-  { a small SQLite connection }
+  { a small SQLite connection; when opened for a directory (DirId > 0) a
+    statement's :dir parameter is that directory }
   TCtxDb = class
   private
     FDb: psqlite3;
+    FDirId: Int64;
+    FDir, FFileName: string;
     procedure Check(RC: Integer; const What: string);
   public
     constructor Open(const FileName: string);
@@ -68,14 +104,21 @@ type
     constructor OpenRead(const FileName: string);
     procedure BusyTimeout(Ms: Integer);
     destructor Destroy; override;
+    { runs SQL; :dir in it is the directory's id }
     procedure Exec(const SQL: string);
     function Prepare(const SQL: string): TCtxStmt;
+    property DirId: Int64 read FDirId;
+    { the directory as the caller named it }
+    property Dir: string read FDir;
+    property FileName: string read FFileName;
   end;
 
   TCtxStmt = class
   private
     FDb: TCtxDb;
     FStmt: psqlite3_stmt;
+    FDirParam: Integer;
+    procedure BindDir;
   public
     destructor Destroy; override;
     procedure Bind(I: Integer; const S: string); overload;
@@ -83,6 +126,7 @@ type
     procedure BindF(I: Integer; V: Double);
     { True while there is a row }
     function Step: Boolean;
+    { ready to run again; the bindings are cleared (:dir stays) }
     procedure Reset;
     function Str(Col: Integer): string;
     function Int(Col: Integer): Int64;
@@ -92,23 +136,67 @@ type
 
 { False when the SQLite library cannot be loaded }
 function ContextAvailable: Boolean;
-{ the context database of a directory }
+
+{ the store in use: True central otb.db, False a .otb folder per directory }
+function UsingCentral: Boolean;
+{ the user has chosen a store (asked once, ctxnotice.pas) }
+function StoreChosen: Boolean;
+{ 'central' or 'local' }
+function StoreName: string;
+{ chooses the store; going central moves the .otb folders otb knows of
+  (and the rest when it meets them) into otb.db }
+procedure SetStore(Central: Boolean);
+
+{ the central database }
+function CentralDbFile: string;
+{ the database Dir's context is kept in (in the store in use) }
 function ContextDbOf(const Dir: string): string;
-{ Dir's context folder (<Dir>/.otb); when ACreate, made (and marked hidden)
-  if it is not there. '' when it is not there and cannot be made }
+{ where context is kept, for telling the user }
+function StoreWhere(const Dir: string): string;
+{ the key a directory is kept under: absolute, links resolved, no trailing
+  delimiter (case folded on Windows) }
+function DirKey(const Dir: string): string;
+{ the name of Dir's tags in its database as a tag source (tagindex.pas) }
+function TagSourceName(const Dir: string): string;
+{ Dir's .otb folder; when ACreate, made (and marked hidden) if it is not
+  there. '' when it is not there and cannot be made }
 function ContextFolder(const Dir: string; ACreate: Boolean): string;
-{ the folder for otb's working files about Dir (<Dir>/.otb/tmp), made when
-  needed; the system's temp folder when .otb cannot be made }
-function ContextTempDir(const Dir: string): string;
-{ the same for the project (SessionDir); the system's temp folder when
-  context is off or there is no project }
-function ProjectTempDir: string;
-{ deletes working files in <Dir>/.otb/tmp that otb processes no longer
-  running left (a crash); names carry the process id: "tags-<pid>-..." }
-procedure CleanContextTemp(const Dir: string);
-{ opens a directory's context database; nil when it does not exist and
-  ACreate is False, or it cannot be made }
+{ opens Dir's database; nil when the directory has nothing kept and ACreate
+  is False, or the database cannot be opened or made }
 function OpenContextDb(const Dir: string; ACreate: Boolean): TCtxDb;
+{ the same, read only (nil when Dir has nothing kept) }
+function OpenContextRead(const Dir: string): TCtxDb;
+{ the central otb.db itself, for what is not a directory's (DirId 0) }
+function OpenCentralDb(AReadOnly: Boolean): TCtxDb;
+{ Dir has something kept }
+function HasContext(const Dir: string): Boolean;
+{ a value kept for Dir ('' none), and setting one ('' deletes it) }
+function DirValue(const Dir, Key: string): string;
+procedure SetDirValue(const Dir, Key, Value: string);
+
+{ the folder for otb's working files, where the program Prog (ctags, by
+  default) can see them; made when needed }
+function WorkTempDir(const Prog: string = ''): string;
+{ the same, kept for the callers that name a directory (it does not matter) }
+function ContextTempDir(const Dir: string): string;
+function ProjectTempDir: string;
+{ deletes working files that otb processes no longer running left (a
+  crash); names carry the process id: "tags-<pid>-..." }
+procedure CleanWorkTemp;
+{ the file locked while Dir's tags are being made, so that two otbs do not
+  make them at once }
+function TagLockFile(const Dir: string): string;
+
+{ brings the .otb folders of Dir and the directories above it up to date:
+  an older database in it is moved into the store in use; with the central
+  store, the folder is then deleted. Each directory is looked at once per
+  run (per store). Safe on any thread. }
+procedure MigrateLegacyAbove(const Dir: string);
+{ the same for the directories otb remembers making tags for
+  (ConfigDir/tagfiles) }
+procedure MigrateRemembered;
+{ the directories moved into otb.db since the last call }
+function TakeMigrated: TStringArray;
 
 { applies a file's stored context to a freshly loaded buffer (before it is
   shown) }
@@ -145,10 +233,24 @@ procedure NoteMainWindowBounds;
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} Process, FileUtil, main, commands, cmdbrief, cmdextra, edcore;
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} Process, FileUtil, md5, Generics.Collections,
+  main, commands, cmdbrief, cmdextra, edcore;
+
+type
+  TList = Classes.TList;   // not Generics.Collections'
 
 var
   FS: TFormatSettings;
+  CtxLock: TRTLCriticalSection;
+  Schemas: TStringList = nil;      // database files whose tables are made
+  DirIds: TStringList = nil;       // file #0 DirKey -> id (Objects), known rows
+  KeyCache: specialize TDictionary<string, string> = nil;   // Dir as given -> DirKey
+  Looked: TStringList = nil;       // store #0 directory: looked at for a .otb folder
+  Migrated: TStringList = nil;     // moved into otb.db, not yet taken
+  ToolDirs: specialize TDictionary<string, string> = nil;   // program -> its working folder
+  StoreLoaded: Boolean = False;
+  FCentral: Boolean = False;
+  FChosen: Boolean = False;
 
 { SQLite is linked into otb (sqlite3static.pas), so it always is; kept for
   the callers that ask }
@@ -157,12 +259,53 @@ begin
   Result := True;
 end;
 
+{ ---- the store ---- }
+
+function StoreFile: string;
+begin
+  Result := ConfigDir + 'context_store';
+end;
+
+procedure LoadStore;
+var
+  S: string;
+begin
+  if StoreLoaded then Exit;
+  StoreLoaded := True;
+  if not FileExists(StoreFile) then Exit;
+  try
+    S := LowerCase(Trim(ReadFileText(StoreFile)));
+  except
+    S := '';
+  end;
+  FChosen := (S = 'central') or (S = 'local');
+  FCentral := S = 'central';
+end;
+
+function UsingCentral: Boolean;
+begin
+  LoadStore;
+  Result := FCentral;
+end;
+
+function StoreChosen: Boolean;
+begin
+  LoadStore;
+  Result := FChosen;
+end;
+
+function StoreName: string;
+begin
+  if UsingCentral then Result := 'central' else Result := 'local';
+end;
+
 { ---- TCtxDb ---- }
 
 constructor TCtxDb.Open(const FileName: string);
 begin
   inherited Create;
   if not ContextAvailable then raise ECtxError.Create('SQLite is not available');
+  FFileName := FileName;
   Check(sqlite3_open_v2(PChar(FileName), @FDb,
     SQLITE_OPEN_READWRITE or SQLITE_OPEN_CREATE, nil), 'open ' + FileName);
   sqlite3_busy_timeout(FDb, 2000);
@@ -180,6 +323,7 @@ constructor TCtxDb.OpenRead(const FileName: string);
 begin
   inherited Create;
   if not ContextAvailable then raise ECtxError.Create('SQLite is not available');
+  FFileName := FileName;
   Check(sqlite3_open_v2(PChar(FileName), @FDb, SQLITE_OPEN_READONLY, nil), 'open ' + FileName);
   sqlite3_busy_timeout(FDb, 2000);
 end;
@@ -207,10 +351,12 @@ end;
 procedure TCtxDb.Exec(const SQL: string);
 var
   E: PChar;
-  Msg: string;
+  Msg, S: string;
 begin
   E := nil;
-  if sqlite3_exec(FDb, PChar(SQL), nil, nil, @E) <> SQLITE_OK then
+  S := SQL;
+  if Pos(':dir', S) > 0 then S := StringReplace(S, ':dir', IntToStr(FDirId), [rfReplaceAll]);
+  if sqlite3_exec(FDb, PChar(S), nil, nil, @E) <> SQLITE_OK then
   begin
     Msg := string(E);
     sqlite3_free(E);
@@ -224,6 +370,8 @@ begin
   Result.FDb := Self;
   try
     Check(sqlite3_prepare_v2(FDb, PChar(SQL), -1, @Result.FStmt, nil), 'prepare');
+    Result.FDirParam := sqlite3_bind_parameter_index(Result.FStmt, ':dir');
+    Result.BindDir;
   except
     Result.Free;
     raise;
@@ -236,6 +384,11 @@ destructor TCtxStmt.Destroy;
 begin
   if FStmt <> nil then sqlite3_finalize(FStmt);
   inherited Destroy;
+end;
+
+procedure TCtxStmt.BindDir;
+begin
+  if FDirParam > 0 then sqlite3_bind_int64(FStmt, FDirParam, FDb.FDirId);
 end;
 
 procedure TCtxStmt.Bind(I: Integer; const S: string);
@@ -266,6 +419,7 @@ procedure TCtxStmt.Reset;
 begin
   sqlite3_reset(FStmt);
   sqlite3_clear_bindings(FStmt);
+  BindDir;
 end;
 
 function TCtxStmt.Str(Col: Integer): string;
@@ -288,63 +442,129 @@ begin
   Result := sqlite3_column_type(FStmt, Col) = SQLITE_NULL;
 end;
 
-{ ---- databases ---- }
+{ ---- the databases ---- }
 
 const
+  { :dir comes last in every statement: SQLite numbers a ? after the
+    largest number so far, so a :dir before them would move them on }
   SchemaSQL =
-    'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);' +
-    // one row per file in this directory
-    'CREATE TABLE IF NOT EXISTS files (' +
-    '  name TEXT PRIMARY KEY, line INTEGER, col INTEGER, top_line INTEGER,' +
+    // the directories, by canonical path
+    'CREATE TABLE IF NOT EXISTS dirs (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE,' +
+    '  first_used TEXT, migrated_at TEXT);' +
+    // per directory; dir 0 is the database's own (schema)
+    'CREATE TABLE IF NOT EXISTS meta (dir INTEGER, key TEXT, value TEXT, PRIMARY KEY (dir, key));' +
+    // one row per file in the directory
+    'CREATE TABLE IF NOT EXISTS files (dir INTEGER,' +
+    '  name TEXT, line INTEGER, col INTEGER, top_line INTEGER,' +
     '  fold_state TEXT, custom_patterns INTEGER, encoding TEXT,' +
-    '  mtime INTEGER, size INTEGER, saved_at TEXT);' +
+    '  mtime INTEGER, size INTEGER, saved_at TEXT, PRIMARY KEY (dir, name));' +
     // fold rules, in order: kind 'regex' (begin_re / end_re) or 'lines'
     // (first_line / last_line, 1-based); state expanded, collapsed or hidden
-    'CREATE TABLE IF NOT EXISTS fold_rules (' +
+    'CREATE TABLE IF NOT EXISTS fold_rules (dir INTEGER,' +
     '  name TEXT, ord INTEGER, kind TEXT, label TEXT, begin_re TEXT, end_re TEXT,' +
     '  first_line INTEGER, last_line INTEGER, state TEXT);' +
-    'CREATE INDEX IF NOT EXISTS fold_rules_name ON fold_rules(name);' +
+    'CREATE INDEX IF NOT EXISTS fold_rules_name ON fold_rules(dir, name);' +
     // fold regions marked by hand (1-based lines), before there were rules
-    'CREATE TABLE IF NOT EXISTS file_folds (' +
+    'CREATE TABLE IF NOT EXISTS file_folds (dir INTEGER,' +
     '  name TEXT, first_line INTEGER, last_line INTEGER);' +
-    'CREATE INDEX IF NOT EXISTS file_folds_name ON file_folds(name);' +
+    'CREATE INDEX IF NOT EXISTS file_folds_name ON file_folds(dir, name);' +
     // the fold regex pairs in effect for the file
-    'CREATE TABLE IF NOT EXISTS file_patterns (' +
+    'CREATE TABLE IF NOT EXISTS file_patterns (dir INTEGER,' +
     '  name TEXT, ord INTEGER, begin_re TEXT, end_re TEXT);' +
-    'CREATE INDEX IF NOT EXISTS file_patterns_name ON file_patterns(name);' +
-    // the session of this directory
-    'CREATE TABLE IF NOT EXISTS session (key TEXT PRIMARY KEY, value TEXT);' +
-    'CREATE TABLE IF NOT EXISTS session_buffers (ord INTEGER, path TEXT);' +
+    'CREATE INDEX IF NOT EXISTS file_patterns_name ON file_patterns(dir, name);' +
+    // the session of the directory
+    'CREATE TABLE IF NOT EXISTS session (dir INTEGER, key TEXT, value TEXT, PRIMARY KEY (dir, key));' +
+    'CREATE TABLE IF NOT EXISTS session_buffers (dir INTEGER, ord INTEGER, path TEXT);' +
+    'CREATE INDEX IF NOT EXISTS session_buffers_dir ON session_buffers(dir);' +
     // one row per top-level window: the whole window area in the Brief
     // mode, one per MDI window; layout is the tile tree
-    'CREATE TABLE IF NOT EXISTS session_windows (' +
+    'CREATE TABLE IF NOT EXISTS session_windows (dir INTEGER,' +
     '  ord INTEGER, state TEXT, x INTEGER, y INTEGER, w INTEGER, h INTEGER,' +
     '  layout TEXT);' +
+    'CREATE INDEX IF NOT EXISTS session_windows_dir ON session_windows(dir);' +
     // the views (tiles) the layouts name as v<id>
-    'CREATE TABLE IF NOT EXISTS session_views (' +
+    'CREATE TABLE IF NOT EXISTS session_views (dir INTEGER,' +
     '  id INTEGER, path TEXT, line INTEGER, col INTEGER, top_line INTEGER,' +
     '  fold_state TEXT, active INTEGER);' +
+    'CREATE INDEX IF NOT EXISTS session_views_dir ON session_views(dir);' +
     // a window split into views of one file: its tile tree, kept with the
     // file (mode/state/bounds as in session_windows)
-    'CREATE TABLE IF NOT EXISTS file_layout (' +
-    '  name TEXT PRIMARY KEY, mode TEXT, state TEXT, x INTEGER, y INTEGER,' +
-    '  w INTEGER, h INTEGER, layout TEXT);' +
-    'CREATE TABLE IF NOT EXISTS file_views (' +
+    'CREATE TABLE IF NOT EXISTS file_layout (dir INTEGER,' +
+    '  name TEXT, mode TEXT, state TEXT, x INTEGER, y INTEGER,' +
+    '  w INTEGER, h INTEGER, layout TEXT, PRIMARY KEY (dir, name));' +
+    'CREATE TABLE IF NOT EXISTS file_views (dir INTEGER,' +
     '  name TEXT, id INTEGER, line INTEGER, col INTEGER, top_line INTEGER,' +
     '  fold_state TEXT, active INTEGER);' +
-    'CREATE INDEX IF NOT EXISTS file_views_name ON file_views(name);' +
-    // the tags of this directory's tree, per generation
-    'CREATE TABLE IF NOT EXISTS tag_files (' +
-    '  gen INTEGER, id INTEGER, path TEXT, PRIMARY KEY (gen, id));' +
-    'CREATE TABLE IF NOT EXISTS tags (' +
+    'CREATE INDEX IF NOT EXISTS file_views_name ON file_views(dir, name);' +
+    // the tags of the directory's tree, per generation
+    'CREATE TABLE IF NOT EXISTS tag_files (dir INTEGER,' +
+    '  gen INTEGER, id INTEGER, path TEXT, PRIMARY KEY (dir, gen, id));' +
+    'CREATE TABLE IF NOT EXISTS tags (dir INTEGER,' +
     '  gen INTEGER, file INTEGER, name TEXT, pattern TEXT, whole INTEGER,' +
     '  kind TEXT, scope TEXT, signature TEXT, line INTEGER, end_line INTEGER);' +
     // one file's tags (an edited file's are replaced when it is saved)
-    'CREATE INDEX IF NOT EXISTS tags_file ON tags(gen, file);';
+    'CREATE INDEX IF NOT EXISTS tags_file ON tags(dir, gen, file);' +
+    // how long making a whole tree's tags took, per tool (central only)
+    'CREATE TABLE IF NOT EXISTS tag_runs (path TEXT, tool TEXT, files INTEGER,' +
+    '  tags INTEGER, ms INTEGER, threads INTEGER, at TEXT);' +
+    'CREATE INDEX IF NOT EXISTS tag_runs_tool ON tag_runs(tool, path);';
+
+function CentralDbFile: string;
+begin
+  Result := ConfigDir + ContextDbName;
+end;
+
+function DirKey(const Dir: string): string;
+var
+  D: string;
+begin
+  D := Dir;
+  if D = '' then Exit('');
+  EnterCriticalSection(CtxLock);
+  try
+    if KeyCache.TryGetValue(D, Result) then Exit;
+  finally
+    LeaveCriticalSection(CtxLock);
+  end;
+  Result := ExpandFileName(D);
+  try
+    Result := GetPhysicalFilename(Result, pfeOriginal);
+  except
+  end;
+  Result := ExcludeTrailingPathDelimiter(Result);
+  if Result = '' then Result := PathDelim;
+  {$IFDEF WINDOWS}
+  Result := LowerCase(Result);
+  {$ENDIF}
+  EnterCriticalSection(CtxLock);
+  try
+    if KeyCache.Count > 4000 then KeyCache.Clear;
+    KeyCache.AddOrSetValue(D, Result);
+  finally
+    LeaveCriticalSection(CtxLock);
+  end;
+end;
+
+function TagSourceName(const Dir: string): string;
+begin
+  Result := IncludeTrailingPathDelimiter(ExcludeTrailingPathDelimiter(Dir)) + TagSourceMark;
+end;
+
+{ the database of a .otb folder }
+function LocalDbOf(const Dir: string): string;
+begin
+  Result := IncludeTrailingPathDelimiter(Dir) + ContextDirName + PathDelim + ContextDbName;
+end;
 
 function ContextDbOf(const Dir: string): string;
 begin
-  Result := IncludeTrailingPathDelimiter(Dir) + ContextDirName + PathDelim + ContextDbName;
+  if UsingCentral then Result := CentralDbFile else Result := LocalDbOf(Dir);
+end;
+
+function StoreWhere(const Dir: string): string;
+begin
+  if UsingCentral then Result := CentralDbFile + ' (with ' + Dir + ')'
+  else Result := LocalDbOf(Dir);
 end;
 
 {$IFDEF LINUX}
@@ -386,7 +606,7 @@ begin
 end;
 {$ENDIF}
 
-{ sets the hidden attribute on a context folder otb has just made, where a
+{ sets the hidden attribute on a .otb folder otb has just made, where a
   leading dot alone does not hide it from Windows programs }
 procedure MarkHidden(const Folder: string);
 {$IFDEF LINUX}
@@ -421,28 +641,277 @@ begin
   MarkHidden(Result);
 end;
 
-function ContextTempDir(const Dir: string): string;
+{ opens a database file for writing, its tables made (once per file a run) }
+function OpenDbFile(const FN: string): TCtxDb;
 var
-  C: string;
+  Ready: Boolean;
 begin
-  C := ContextFolder(Dir, True);
-  if C <> '' then
-  begin
-    Result := C + PathDelim + 'tmp';
-    if ForceDirectories(Result) then Exit;
+  Result := nil;
+  try
+    Result := TCtxDb.Open(FN);
+    EnterCriticalSection(CtxLock);
+    try
+      Ready := Schemas.IndexOf(FN) >= 0;
+    finally
+      LeaveCriticalSection(CtxLock);
+    end;
+    if not Ready then
+    begin
+      Result.Exec(SchemaSQL);
+      Result.Exec(Format('INSERT OR IGNORE INTO meta VALUES (0, ''schema'', ''%d'')', [ContextSchema]));
+      EnterCriticalSection(CtxLock);
+      try
+        if Schemas.IndexOf(FN) < 0 then Schemas.Add(FN);
+      finally
+        LeaveCriticalSection(CtxLock);
+      end;
+    end;
+  except
+    FreeAndNil(Result);
   end;
-  Result := ExcludeTrailingPathDelimiter(GetTempDir(False));
+end;
+
+function OpenCentralDb(AReadOnly: Boolean): TCtxDb;
+begin
+  Result := nil;
+  if AReadOnly then
+  begin
+    if not FileExists(CentralDbFile) then Exit;
+    try
+      Result := TCtxDb.OpenRead(CentralDbFile);
+    except
+      FreeAndNil(Result);
+    end;
+  end
+  else
+    Result := OpenDbFile(CentralDbFile);
+end;
+
+{ Key's row in Db: 0 when there is none and not ACreate }
+function DirIdIn(Db: TCtxDb; const Key: string; ACreate: Boolean): Int64;
+var
+  St: TCtxStmt;
+  I: Integer;
+  CK: string;
+begin
+  Result := 0;
+  CK := Db.FileName + #0 + Key;
+  EnterCriticalSection(CtxLock);
+  try
+    I := DirIds.IndexOf(CK);
+    if I >= 0 then Exit(Int64(PtrInt(DirIds.Objects[I])));
+  finally
+    LeaveCriticalSection(CtxLock);
+  end;
+  St := Db.Prepare('SELECT id FROM dirs WHERE path = ?');
+  try
+    St.Bind(1, Key);
+    if St.Step then Result := St.Int(0);
+  finally
+    St.Free;
+  end;
+  if (Result = 0) and ACreate then
+  begin
+    St := Db.Prepare('INSERT OR IGNORE INTO dirs (path, first_used) VALUES (?, ?)');
+    try
+      St.Bind(1, Key);
+      St.Bind(2, FormatDateTime('yyyy-mm-dd hh:nn:ss', Now));
+      St.Step;
+    finally
+      St.Free;
+    end;
+    St := Db.Prepare('SELECT id FROM dirs WHERE path = ?');
+    try
+      St.Bind(1, Key);
+      if St.Step then Result := St.Int(0);
+    finally
+      St.Free;
+    end;
+  end;
+  if Result > 0 then
+  begin
+    EnterCriticalSection(CtxLock);
+    try
+      if DirIds.IndexOf(CK) < 0 then DirIds.AddObject(CK, TObject(PtrInt(Result)));
+    finally
+      LeaveCriticalSection(CtxLock);
+    end;
+  end;
+end;
+
+{ Db, for the directory Dir (False: it has no row and not ACreate) }
+function ForDir(Db: TCtxDb; const Dir: string; ACreate: Boolean): Boolean;
+var
+  Id: Int64;
+begin
+  try
+    Id := DirIdIn(Db, DirKey(Dir), ACreate);
+  except
+    Id := 0;   // no tables yet
+  end;
+  Result := Id > 0;
+  Db.FDirId := Id;
+  Db.FDir := Dir;
+end;
+
+function OpenContextDb(const Dir: string; ACreate: Boolean): TCtxDb;
+var
+  FN: string;
+begin
+  Result := nil;
+  if (Dir = '') or not ContextAvailable then Exit;
+  MigrateLegacyAbove(Dir);
+  FN := ContextDbOf(Dir);
+  if not FileExists(FN) then
+  begin
+    if not ACreate then Exit;
+    if not UsingCentral and (ContextFolder(Dir, True) = '') then Exit;
+  end;
+  Result := OpenDbFile(FN);
+  if (Result <> nil) and not ForDir(Result, Dir, ACreate) then FreeAndNil(Result);
+end;
+
+function OpenContextRead(const Dir: string): TCtxDb;
+var
+  FN: string;
+begin
+  Result := nil;
+  if Dir = '' then Exit;
+  FN := ContextDbOf(Dir);
+  if not FileExists(FN) then Exit;
+  try
+    Result := TCtxDb.OpenRead(FN);
+  except
+    FreeAndNil(Result);
+    Exit;
+  end;
+  if not ForDir(Result, Dir, False) then FreeAndNil(Result);
+end;
+
+function HasContext(const Dir: string): Boolean;
+var
+  Db: TCtxDb;
+begin
+  Db := OpenContextRead(Dir);
+  Result := Db <> nil;
+  Db.Free;
+end;
+
+function DirValue(const Dir, Key: string): string;
+var
+  Db: TCtxDb;
+  St: TCtxStmt;
+begin
+  Result := '';
+  MigrateLegacyAbove(Dir);
+  Db := OpenContextRead(Dir);
+  if Db = nil then Exit;
+  try
+    St := Db.Prepare('SELECT value FROM meta WHERE key = ? AND dir = :dir');
+    try
+      St.Bind(1, Key);
+      if St.Step then Result := St.Str(0);
+    finally
+      St.Free;
+    end;
+  finally
+    Db.Free;
+  end;
+end;
+
+procedure SetDirValue(const Dir, Key, Value: string);
+var
+  Db: TCtxDb;
+  St: TCtxStmt;
+begin
+  Db := OpenContextDb(Dir, Value <> '');
+  if Db = nil then
+  begin
+    if Value = '' then Exit;
+    raise ECtxError.CreateFmt('Cannot write %s.', [ContextDbOf(Dir)]);
+  end;
+  try
+    if Value = '' then
+      St := Db.Prepare('DELETE FROM meta WHERE key = ? AND dir = :dir')
+    else
+      St := Db.Prepare('INSERT OR REPLACE INTO meta (key, value, dir) VALUES (?, ?, :dir)');
+    try
+      St.Bind(1, Key);
+      if Value <> '' then St.Bind(2, Value);
+      St.Step;
+    finally
+      St.Free;
+    end;
+  finally
+    Db.Free;
+  end;
+end;
+
+{ ---- working files ---- }
+
+{ the snap a program on the PATH belongs to ('' none): /snap/bin/<name> is a
+  link to /usr/bin/snap, or (an alias) to <snap>.<app> }
+function SnapOf(const Prog: string): string;
+var
+  P, T: string;
+  I: Integer;
+begin
+  Result := '';
+  {$IFDEF UNIX}
+  if Prog = '' then Exit;
+  if Pos(PathDelim, Prog) > 0 then P := Prog
+  else P := ExeSearch(Prog, GetEnvironmentVariable('PATH'));
+  if (P = '') or (Pos('/snap/', P) <> 1) then Exit;
+  T := fpReadLink(P);
+  if (T <> '') and (ExtractFileName(T) <> 'snap') then P := T;
+  Result := ExtractFileName(P);
+  I := Pos('.', Result);
+  if I > 0 then Result := Copy(Result, 1, I - 1);
+  {$ENDIF}
+end;
+
+function WorkTempDir(const Prog: string): string;
+var
+  P, Snap: string;
+begin
+  P := Prog;
+  if P = '' then P := 'ctags';
+  EnterCriticalSection(CtxLock);
+  try
+    if not ToolDirs.TryGetValue(P, Result) then Result := '';
+  finally
+    LeaveCriticalSection(CtxLock);
+  end;
+  if Result = '' then
+  begin
+    Snap := SnapOf(P);
+    if Snap <> '' then
+      Result := IncludeTrailingPathDelimiter(GetUserDir) + 'snap' + PathDelim + Snap +
+        PathDelim + 'common' + PathDelim + 'otb-tmp'
+    else
+      Result := ConfigDir + 'tmp';
+    EnterCriticalSection(CtxLock);
+    try
+      ToolDirs.AddOrSetValue(P, Result);
+    finally
+      LeaveCriticalSection(CtxLock);
+    end;
+  end;
+  if not ForceDirectories(Result) then
+    Result := ExcludeTrailingPathDelimiter(GetTempDir(False));
+end;
+
+function ContextTempDir(const Dir: string): string;
+begin
+  Result := WorkTempDir('');
 end;
 
 function ProjectTempDir: string;
 begin
-  if ContextEnabled and (SessionDir <> '') then
-    Result := ContextTempDir(SessionDir)
-  else
-    Result := ExcludeTrailingPathDelimiter(GetTempDir(False));
+  Result := WorkTempDir('');
 end;
 
-procedure CleanContextTemp(const Dir: string);
+procedure CleanTempIn(const Folder: string);
 {$IFDEF UNIX}
 var
   T, Name: string;
@@ -452,8 +921,7 @@ var
 {$ENDIF}
 begin
   {$IFDEF UNIX}
-  if Dir = '' then Exit;
-  T := IncludeTrailingPathDelimiter(Dir) + ContextDirName + PathDelim + 'tmp' + PathDelim;
+  T := IncludeTrailingPathDelimiter(Folder);
   if not DirectoryExists(T) then Exit;
   if FindFirst(T + AllFilesMask, faAnyFile, SR) = 0 then
   try
@@ -475,24 +943,348 @@ begin
   {$ENDIF}
 end;
 
-function OpenContextDb(const Dir: string; ACreate: Boolean): TCtxDb;
-var
-  FN: string;
+procedure CleanWorkTemp;
 begin
-  Result := nil;
-  if (Dir = '') or not ContextAvailable then Exit;
-  FN := ContextDbOf(Dir);
-  if not FileExists(FN) then
-  begin
-    if not ACreate then Exit;
-    if ContextFolder(Dir, True) = '' then Exit;
-  end;
+  CleanTempIn(ConfigDir + 'tmp');
+  CleanTempIn(WorkTempDir(''));
+end;
+
+function TagLockFile(const Dir: string): string;
+begin
+  Result := ConfigDir + 'locks';
+  if not ForceDirectories(Result) then Exit('');
+  Result := Result + PathDelim + 'tags-' + MD5Print(MD5String(DirKey(Dir))) + '.lock';
+end;
+
+{ ---- older and moved .otb folders ---- }
+
+{ the attached database "old" has the table Name }
+function OldHas(Db: TCtxDb; const Name: string): Boolean;
+var
+  St: TCtxStmt;
+begin
+  St := Db.Prepare('SELECT 1 FROM old.sqlite_master WHERE type = ''table'' AND name = ?');
   try
-    Result := TCtxDb.Open(FN);
-    Result.Exec(SchemaSQL);
-    Result.Exec(Format('INSERT OR IGNORE INTO meta VALUES (''schema'', ''%d'')', [ContextSchema]));
+    St.Bind(1, Name);
+    Result := St.Step;
+  finally
+    St.Free;
+  end;
+end;
+
+{ the rows of old's table (Where picks the directory's in a database with
+  dirs), below Db's directory; Cols: the columns besides dir }
+procedure CopyRows(Db: TCtxDb; const Table, Cols, Where: string);
+begin
+  if not OldHas(Db, Table) then Exit;
+  Db.Exec(Format('INSERT INTO main.%s (dir, %s) SELECT :dir, %s FROM old.%s%s',
+    [Table, Cols, Cols, Table, Where]));
+end;
+
+{ the database OldFile (older or a .otb folder's otb.db) and the include
+  list IncFile ('' none) into Db, below its directory. What they hold wins
+  over what Db has for the directory (an older otb may have written them
+  after a move), group by group, so that nothing they lack is lost. }
+procedure ImportInto(Db: TCtxDb; const OldFile, IncFile: string);
+var
+  St: TCtxStmt;
+  Tool, OldGen, W, InName: string;
+  OldId: Int64;
+  NewForm, Ok, Attached: Boolean;
+begin
+  Db.BusyTimeout(30000);
+  Attached := False;
+  if OldFile <> '' then
+  begin
+    Db.Exec('ATTACH DATABASE ''' + StringReplace(OldFile, '''', '''''', [rfReplaceAll]) +
+      ''' AS old');
+    Attached := True;
+  end;
+  Ok := False;
+  try
+    Db.Exec('BEGIN IMMEDIATE');
+    try
+      if Attached then
+      begin
+        // a database with dirs (a .otb folder's otb.db): its one directory
+        NewForm := OldHas(Db, 'dirs');
+        W := '';
+        OldId := 0;
+        if NewForm then
+        begin
+          St := Db.Prepare('SELECT id FROM old.dirs ORDER BY id LIMIT 1');
+          try
+            if St.Step then OldId := St.Int(0);
+          finally
+            St.Free;
+          end;
+          W := Format(' WHERE dir = %d', [OldId]);
+        end;
+        InName := Format('(SELECT name FROM old.files%s)', [W]);
+        // the files it knows: theirs replace what Db has of them
+        if OldHas(Db, 'files') then
+        begin
+          Db.Exec('DELETE FROM main.fold_rules WHERE dir = :dir AND name IN ' + InName);
+          Db.Exec('DELETE FROM main.file_folds WHERE dir = :dir AND name IN ' + InName);
+          Db.Exec('DELETE FROM main.file_patterns WHERE dir = :dir AND name IN ' + InName);
+          Db.Exec('DELETE FROM main.files WHERE dir = :dir AND name IN ' + InName);
+          CopyRows(Db, 'files', 'name, line, col, top_line, fold_state, custom_patterns,' +
+            ' encoding, mtime, size, saved_at', W);
+          CopyRows(Db, 'fold_rules', 'name, ord, kind, label, begin_re, end_re, first_line,' +
+            ' last_line, state', W);
+          CopyRows(Db, 'file_folds', 'name, first_line, last_line', W);
+          CopyRows(Db, 'file_patterns', 'name, ord, begin_re, end_re', W);
+        end;
+        if OldHas(Db, 'file_layout') then
+        begin
+          InName := Format('(SELECT name FROM old.file_layout%s)', [W]);
+          Db.Exec('DELETE FROM main.file_layout WHERE dir = :dir AND name IN ' + InName);
+          Db.Exec('DELETE FROM main.file_views WHERE dir = :dir AND name IN ' + InName);
+          CopyRows(Db, 'file_layout', 'name, mode, state, x, y, w, h, layout', W);
+          CopyRows(Db, 'file_views', 'name, id, line, col, top_line, fold_state, active', W);
+        end;
+        // a session: the whole of it
+        if OldHas(Db, 'session_windows') then
+        begin
+          Db.Exec('DELETE FROM main.session WHERE dir = :dir; DELETE FROM main.session_buffers WHERE dir = :dir;' +
+            ' DELETE FROM main.session_windows WHERE dir = :dir; DELETE FROM main.session_views WHERE dir = :dir');
+          CopyRows(Db, 'session', 'key, value', W);
+          CopyRows(Db, 'session_buffers', 'ord, path', W);
+          CopyRows(Db, 'session_windows', 'ord, state, x, y, w, h, layout', W);
+          CopyRows(Db, 'session_views', 'id, path, line, col, top_line, fold_state, active', W);
+        end;
+        if NewForm then
+        begin
+          // its tags, every tool's set as it is
+          St := Db.Prepare(Format('SELECT 1 FROM old.meta WHERE key LIKE ''tags_gen_%%'' AND dir = %d',
+            [OldId]));
+          try
+            if St.Step then
+            begin
+              Db.Exec('DELETE FROM main.tags WHERE dir = :dir; DELETE FROM main.tag_files WHERE dir = :dir;' +
+                ' DELETE FROM main.meta WHERE dir = :dir AND key LIKE ''tags_gen_%''');
+              Db.Exec(Format('INSERT INTO main.tag_files (dir, gen, id, path) SELECT :dir, gen, id, path' +
+                ' FROM old.tag_files WHERE dir = %0:d AND gen IN (SELECT CAST(value AS INTEGER)' +
+                ' FROM old.meta WHERE key LIKE ''tags_gen_%%'' AND dir = %0:d)', [OldId]));
+              Db.Exec(Format('INSERT INTO main.tags (dir, gen, file, name, pattern, whole, kind, scope,' +
+                ' signature, line, end_line) SELECT :dir, gen, file, name, pattern, whole, kind, scope,' +
+                ' signature, line, end_line FROM old.tags WHERE dir = %0:d AND gen IN (SELECT CAST(value' +
+                ' AS INTEGER) FROM old.meta WHERE key LIKE ''tags_gen_%%'' AND dir = %0:d)', [OldId]));
+            end;
+          finally
+            St.Free;
+          end;
+          Db.Exec(Format('INSERT OR REPLACE INTO main.meta (dir, key, value) SELECT :dir, key, value' +
+            ' FROM old.meta WHERE dir = %d AND key <> ''schema''', [OldId]));
+        end
+        else
+        begin
+          // its tags: their present generation, as the tags of the tool that
+          // would have made them (ctags when it is there)
+          OldGen := '';
+          if OldHas(Db, 'meta') and OldHas(Db, 'tags') then
+          begin
+            St := Db.Prepare('SELECT value FROM old.meta WHERE key = ''tags_gen''');
+            try
+              if St.Step then OldGen := St.Str(0);
+            finally
+              St.Free;
+            end;
+          end;
+          if StrToInt64Def(OldGen, 0) > 0 then
+          begin
+            if ExeSearch('ctags', GetEnvironmentVariable('PATH')) <> '' then Tool := ToolCtags
+            else Tool := ToolTreeSitter;
+            Db.Exec('DELETE FROM main.tags WHERE dir = :dir; DELETE FROM main.tag_files WHERE dir = :dir;' +
+              ' DELETE FROM main.meta WHERE dir = :dir AND key LIKE ''tags_gen_%''');
+            Db.Exec(Format('INSERT INTO main.tag_files (dir, gen, id, path) SELECT :dir, 1, id, path' +
+              ' FROM old.tag_files WHERE gen = %d', [StrToInt64(OldGen)]));
+            Db.Exec(Format('INSERT INTO main.tags (dir, gen, file, name, pattern, whole, kind, scope,' +
+              ' signature, line, end_line) SELECT :dir, 1, file, name, pattern, whole, kind, scope,' +
+              ' signature, line, end_line FROM old.tags WHERE gen = %d', [StrToInt64(OldGen)]));
+            Db.Exec(Format('INSERT OR REPLACE INTO main.meta (dir, key, value) VALUES (:dir, ''tags_gen_%s'', ''1'')',
+              [Tool]));
+            Db.Exec('INSERT OR REPLACE INTO main.meta (dir, key, value) SELECT :dir, key, value' +
+              ' FROM old.meta WHERE key IN (''tags_stamp'', ''tags_time'')');
+          end;
+        end;
+      end;
+      // the C/C++ include directories
+      if (IncFile <> '') and FileExists(IncFile) then
+      begin
+        St := Db.Prepare('INSERT OR REPLACE INTO meta (key, value, dir) VALUES (''includes'', ?, :dir)');
+        try
+          St.Bind(1, ReadFileText(IncFile));
+          St.Step;
+        finally
+          St.Free;
+        end;
+      end;
+      St := Db.Prepare('UPDATE dirs SET migrated_at = ? WHERE id = :dir');
+      try
+        St.Bind(1, FormatDateTime('yyyy-mm-dd hh:nn:ss', Now));
+        St.Step;
+      finally
+        St.Free;
+      end;
+      Db.Exec('COMMIT');
+      Ok := True;
+    finally
+      if not Ok then
+      try
+        Db.Exec('ROLLBACK');
+      except
+      end;
+    end;
+  finally
+    if Attached then
+    try
+      Db.Exec('DETACH DATABASE old');
+    except
+    end;
+  end;
+end;
+
+procedure DeleteDbFiles(const FN: string);
+var
+  X: string;
+begin
+  for X in ['', '-wal', '-shm', '-journal'] do
+    if FileExists(FN + X) then SysUtils.DeleteFile(FN + X);
+end;
+
+{ Key's .otb folder, if it has something older or (central) anything at all }
+procedure MigrateDir(const Key: string);
+var
+  Folder, Old, Local, Inc_, F: string;
+  Db: TCtxDb;
+  Central: Boolean;
+begin
+  Central := UsingCentral;
+  EnterCriticalSection(CtxLock);
+  try
+    F := StoreName + #0 + Key;
+    if Looked.IndexOf(F) >= 0 then Exit;
+    Looked.Add(F);
+  finally
+    LeaveCriticalSection(CtxLock);
+  end;
+  Folder := IncludeTrailingPathDelimiter(Key) + ContextDirName;
+  if not DirectoryExists(Folder) then Exit;
+  Old := Folder + PathDelim + LegacyDbName;
+  Local := Folder + PathDelim + ContextDbName;
+  Inc_ := Folder + PathDelim + 'includes';
+  if not FileExists(Old) and not FileExists(Inc_) and not (Central and FileExists(Local)) then
+    Exit;
+  try
+    if Central then Db := OpenDbFile(CentralDbFile) else Db := OpenDbFile(Local);
+    if Db = nil then Exit;
+    try
+      if not ForDir(Db, Key, True) then Exit;
+      if FileExists(Old) then ImportInto(Db, Old, Inc_)
+      else ImportInto(Db, '', Inc_);
+      if Central and FileExists(Local) then ImportInto(Db, Local, '');
+    finally
+      Db.Free;
+    end;
   except
-    FreeAndNil(Result);
+    Exit;   // left as it is; looked at again next run
+  end;
+  // what was moved goes
+  DeleteDbFiles(Old);
+  if FileExists(Inc_) then SysUtils.DeleteFile(Inc_);
+  InterLockedIncrement(ContextEpoch);
+  if not Central then Exit;
+  DeleteDbFiles(Local);
+  if FileExists(Folder + PathDelim + 'taggen.lock') then
+    SysUtils.DeleteFile(Folder + PathDelim + 'taggen.lock');
+  if DirectoryExists(Folder + PathDelim + 'tmp') then
+    DeleteDirectory(Folder + PathDelim + 'tmp', False);
+  // the folder goes when that empties it (a home folder's .otb also holds
+  // the welcome guide's marker, which stays)
+  RemoveDir(Folder);
+  EnterCriticalSection(CtxLock);
+  try
+    Migrated.Add(Key);
+  finally
+    LeaveCriticalSection(CtxLock);
+  end;
+end;
+
+procedure MigrateLegacyAbove(const Dir: string);
+var
+  D, P: string;
+begin
+  if not ContextEnabled or (Dir = '') then Exit;
+  D := DirKey(Dir);
+  repeat
+    MigrateDir(D);
+    P := ExtractFileDir(D);
+    if (P = D) or (P = '') then Break;
+    D := P;
+  until False;
+end;
+
+procedure MigrateRemembered;
+var
+  L: TStringList;
+  I: Integer;
+  S: string;
+begin
+  if not ContextEnabled or not FileExists(ConfigDir + 'tagfiles') then Exit;
+  L := TStringList.Create;
+  try
+    try
+      L.LoadFromFile(ConfigDir + 'tagfiles');
+    except
+      Exit;
+    end;
+    for I := 0 to L.Count - 1 do
+    begin
+      S := L[I];
+      if ExtractFileName(S) = TagSourceMark then
+        MigrateDir(DirKey(ExtractFileDir(S)))
+      // <dir>/.otb/context.db, as older otbs wrote it
+      else if (ExtractFileName(S) = LegacyDbName) and
+        (ExtractFileName(ExtractFileDir(S)) = ContextDirName) then
+        MigrateDir(DirKey(ExtractFileDir(ExtractFileDir(S))));
+    end;
+  finally
+    L.Free;
+  end;
+end;
+
+function TakeMigrated: TStringArray;
+begin
+  EnterCriticalSection(CtxLock);
+  try
+    Result := Migrated.ToStringArray;
+    Migrated.Clear;
+  finally
+    LeaveCriticalSection(CtxLock);
+  end;
+end;
+
+procedure SetStore(Central: Boolean);
+begin
+  LoadStore;
+  FCentral := Central;
+  FChosen := True;
+  try
+    WriteFileText(StoreFile, StoreName);
+  except
+  end;
+  EnterCriticalSection(CtxLock);
+  try
+    DirIds.Clear;
+  finally
+    LeaveCriticalSection(CtxLock);
+  end;
+  InterLockedIncrement(ContextEpoch);
+  if Central and ContextEnabled then
+  begin
+    MigrateLegacyAbove(SessionDir);
+    MigrateRemembered;
   end;
 end;
 
@@ -526,7 +1318,7 @@ begin
   Name := ExtractFileName(B.FileName);
   try
     try
-      St := Db.Prepare('SELECT line, col, top_line, fold_state, custom_patterns, mtime, size FROM files WHERE name = ?');
+      St := Db.Prepare('SELECT line, col, top_line, fold_state, custom_patterns, mtime, size FROM files WHERE name = ? AND dir = :dir');
       try
         St.Bind(1, Name);
         if not St.Step then Exit;
@@ -554,7 +1346,7 @@ begin
       begin
         P := nil;
         N := 0;
-        St := Db.Prepare('SELECT begin_re, end_re FROM file_patterns WHERE name = ? ORDER BY ord');
+        St := Db.Prepare('SELECT begin_re, end_re FROM file_patterns WHERE name = ? AND dir = :dir ORDER BY ord');
         try
           St.Bind(1, Name);
           while St.Step do
@@ -576,7 +1368,7 @@ begin
       end;
       R := nil;
       St := Db.Prepare('SELECT kind, label, begin_re, end_re, first_line, last_line, state' +
-        ' FROM fold_rules WHERE name = ? ORDER BY ord');
+        ' FROM fold_rules WHERE name = ? AND dir = :dir ORDER BY ord');
       try
         St.Bind(1, Name);
         while St.Step do
@@ -600,7 +1392,7 @@ begin
       if R = nil then
       begin
         // from before there were rules: the regions marked by hand
-        St := Db.Prepare('SELECT first_line, last_line FROM file_folds WHERE name = ? ORDER BY first_line, last_line DESC');
+        St := Db.Prepare('SELECT first_line, last_line FROM file_folds WHERE name = ? AND dir = :dir ORDER BY first_line, last_line DESC');
         try
           St.Bind(1, Name);
           while St.Step do
@@ -654,7 +1446,7 @@ begin
     Size := -1;
   end;
   St := Db.Prepare('INSERT OR REPLACE INTO files (name, line, col, top_line, fold_state,' +
-    ' custom_patterns, encoding, mtime, size, saved_at) VALUES (?,?,?,?,?,?,?,?,?,?)');
+    ' custom_patterns, encoding, mtime, size, saved_at, dir) VALUES (?,?,?,?,?,?,?,?,?,?,:dir)');
   try
     St.Bind(1, Name);
     St.Bind(2, Int64(B.Caret.Y));
@@ -673,21 +1465,21 @@ begin
     St.Free;
   end;
   SaveFileLayoutTo(Db, B);
-  St := Db.Prepare('DELETE FROM file_folds WHERE name = ?');
+  St := Db.Prepare('DELETE FROM file_folds WHERE name = ? AND dir = :dir');
   try
     St.Bind(1, Name);
     St.Step;
   finally
     St.Free;
   end;
-  St := Db.Prepare('DELETE FROM fold_rules WHERE name = ?');
+  St := Db.Prepare('DELETE FROM fold_rules WHERE name = ? AND dir = :dir');
   try
     St.Bind(1, Name);
     St.Step;
   finally
     St.Free;
   end;
-  St := Db.Prepare('DELETE FROM file_patterns WHERE name = ?');
+  St := Db.Prepare('DELETE FROM file_patterns WHERE name = ? AND dir = :dir');
   try
     St.Bind(1, Name);
     St.Step;
@@ -695,7 +1487,7 @@ begin
     St.Free;
   end;
   St := Db.Prepare('INSERT INTO fold_rules (name, ord, kind, label, begin_re, end_re,' +
-    ' first_line, last_line, state) VALUES (?,?,?,?,?,?,?,?,?)');
+    ' first_line, last_line, state, dir) VALUES (?,?,?,?,?,?,?,?,?,:dir)');
   try
     for I := 0 to B.FoldRules.RuleCount - 1 do
     begin
@@ -721,7 +1513,7 @@ begin
   finally
     St.Free;
   end;
-  St := Db.Prepare('INSERT INTO file_patterns (name, ord, begin_re, end_re) VALUES (?,?,?,?)');
+  St := Db.Prepare('INSERT INTO file_patterns (name, ord, begin_re, end_re, dir) VALUES (?,?,?,?,:dir)');
   try
     for I := 0 to High(B.FoldRules.Pairs) do
     begin
@@ -945,14 +1737,14 @@ begin
     end;
     if (Best = '') and not Single then Exit;
 
-    St := Db.Prepare('DELETE FROM file_layout WHERE name = ?');
+    St := Db.Prepare('DELETE FROM file_layout WHERE name = ? AND dir = :dir');
     try
       St.Bind(1, ExtractFileName(B.FileName));
       St.Step;
     finally
       St.Free;
     end;
-    St := Db.Prepare('DELETE FROM file_views WHERE name = ?');
+    St := Db.Prepare('DELETE FROM file_views WHERE name = ? AND dir = :dir');
     try
       St.Bind(1, ExtractFileName(B.FileName));
       St.Step;
@@ -972,7 +1764,7 @@ begin
       StateS := ChildStateName(C);
       if C.State = msNormal then R := C.BoundsRect else R := C.NormalBounds;
     end;
-    St := Db.Prepare('INSERT INTO file_layout (name, mode, state, x, y, w, h, layout) VALUES (?,?,?,?,?,?,?,?)');
+    St := Db.Prepare('INSERT INTO file_layout (name, mode, state, x, y, w, h, layout, dir) VALUES (?,?,?,?,?,?,?,?,:dir)');
     try
       St.Bind(1, ExtractFileName(B.FileName));
       if MainForm.Mdi then St.Bind(2, 'mdi') else St.Bind(2, 'brief');
@@ -990,7 +1782,7 @@ begin
     ActiveId := 0;
     for J := 0 to BestViews.Count - 1 do
       if BestViews[J] = Pointer(MainForm.FocusFrame) then ActiveId := J;
-    St := Db.Prepare('INSERT INTO file_views (name, id, line, col, top_line, fold_state, active) VALUES (?,?,?,?,?,?,?)');
+    St := Db.Prepare('INSERT INTO file_views (name, id, line, col, top_line, fold_state, active, dir) VALUES (?,?,?,?,?,?,?,:dir)');
     try
       for J := 0 to BestViews.Count - 1 do
       begin
@@ -1070,8 +1862,9 @@ var
   R: TRect;
   Lay, StateS: string;
 begin
-  Db.Exec('DELETE FROM session; DELETE FROM session_buffers; DELETE FROM session_windows; DELETE FROM session_views;');
-  St := Db.Prepare('INSERT INTO session (key, value) VALUES (?, ?)');
+  Db.Exec('DELETE FROM session WHERE dir = :dir; DELETE FROM session_buffers WHERE dir = :dir;' +
+    ' DELETE FROM session_windows WHERE dir = :dir; DELETE FROM session_views WHERE dir = :dir;');
+  St := Db.Prepare('INSERT INTO session (key, value, dir) VALUES (?, ?, :dir)');
   try
     St.Bind(1, 'window_mode');
     if MainForm.Mdi then St.Bind(2, 'mdi') else St.Bind(2, 'brief');
@@ -1083,7 +1876,7 @@ begin
   finally
     St.Free;
   end;
-  St := Db.Prepare('INSERT INTO session_buffers (ord, path) VALUES (?, ?)');
+  St := Db.Prepare('INSERT INTO session_buffers (ord, path, dir) VALUES (?, ?, :dir)');
   try
     J := 0;
     for I := 0 to MainForm.Buffers.Count - 1 do
@@ -1101,8 +1894,8 @@ begin
   end;
   W := TLayoutWriter.Create;
   L := TList.Create;
-  St := Db.Prepare('INSERT INTO session_windows (ord, state, x, y, w, h, layout) VALUES (?,?,?,?,?,?,?)');
-  SV := Db.Prepare('INSERT INTO session_views (id, path, line, col, top_line, fold_state, active) VALUES (?,?,?,?,?,?,?)');
+  St := Db.Prepare('INSERT INTO session_windows (ord, state, x, y, w, h, layout, dir) VALUES (?,?,?,?,?,?,?,:dir)');
+  SV := Db.Prepare('INSERT INTO session_views (id, path, line, col, top_line, fold_state, active, dir) VALUES (?,?,?,?,?,?,?,:dir)');
   try
     MainForm.Unzoom;
     if MainForm.Mdi then
@@ -1212,7 +2005,7 @@ procedure SaveMainWindowTo(Db: TCtxDb);
 var
   St: TCtxStmt;
 begin
-  St := Db.Prepare('INSERT OR REPLACE INTO session (key, value) VALUES (''main_window'', ?)');
+  St := Db.Prepare('INSERT OR REPLACE INTO session (key, value, dir) VALUES (''main_window'', ?, :dir)');
   try
     St.Bind(1, MainWindowText);
     St.Step;
@@ -1231,12 +2024,12 @@ var
 begin
   V := nil;
   // this directory's
-  if ContextEnabled and (SessionDir <> '') and FileExists(ContextDbOf(SessionDir)) then
+  if ContextEnabled and (SessionDir <> '') then
   begin
     Db := OpenContextDb(SessionDir, False);
     if Db <> nil then
     try
-      St := Db.Prepare('SELECT value FROM session WHERE key = ''main_window''');
+      St := Db.Prepare('SELECT value FROM session WHERE key = ''main_window'' AND dir = :dir');
       try
         if St.Step then V := St.Str(0).Split(' ');
       finally
@@ -1274,7 +2067,7 @@ function HasSession(Db: TCtxDb): Boolean;
 var
   St: TCtxStmt;
 begin
-  St := Db.Prepare('SELECT 1 FROM session_windows LIMIT 1');
+  St := Db.Prepare('SELECT 1 FROM session_windows WHERE dir = :dir LIMIT 1');
   try
     Result := St.Step;
   finally
@@ -1456,7 +2249,6 @@ var
 begin
   Result := False;
   if not ContextEnabled or (SessionDir = '') then Exit;
-  if not FileExists(ContextDbOf(SessionDir)) then Exit;
   // only over the untouched start-up window: one view of an empty buffer
   if (MainForm.Buffers.Count <> 1) or (MainForm.Frames.Count <> 1) then Exit;
   B0 := MainForm.Buffers[0];
@@ -1469,19 +2261,19 @@ begin
   try
     try
       Mode := '';
-      St := Db.Prepare('SELECT value FROM session WHERE key = ''window_mode''');
+      St := Db.Prepare('SELECT value FROM session WHERE key = ''window_mode'' AND dir = :dir');
       try
         if St.Step then Mode := St.Str(0);
       finally
         St.Free;
       end;
-      St := Db.Prepare('SELECT path FROM session_buffers ORDER BY ord');
+      St := Db.Prepare('SELECT path FROM session_buffers WHERE dir = :dir ORDER BY ord');
       try
         while St.Step do Paths.Add(St.Str(0));
       finally
         St.Free;
       end;
-      St := Db.Prepare('SELECT state, x, y, w, h, layout FROM session_windows ORDER BY ord');
+      St := Db.Prepare('SELECT state, x, y, w, h, layout FROM session_windows WHERE dir = :dir ORDER BY ord');
       try
         while St.Step do
         begin
@@ -1495,7 +2287,7 @@ begin
       finally
         St.Free;
       end;
-      St := Db.Prepare('SELECT id, path, line, col, top_line, fold_state, active FROM session_views ORDER BY id');
+      St := Db.Prepare('SELECT id, path, line, col, top_line, fold_state, active FROM session_views WHERE dir = :dir ORDER BY id');
       try
         while St.Step do
         begin
@@ -1627,7 +2419,7 @@ begin
   Rs := TRestorer.Create;
   try
     try
-      St := Db.Prepare('SELECT mode, state, x, y, w, h, layout FROM file_layout WHERE name = ?');
+      St := Db.Prepare('SELECT mode, state, x, y, w, h, layout FROM file_layout WHERE name = ? AND dir = :dir');
       try
         St.Bind(1, Name);
         if not St.Step then Exit;
@@ -1638,7 +2430,7 @@ begin
       finally
         St.Free;
       end;
-      St := Db.Prepare('SELECT id, line, col, top_line, fold_state, active FROM file_views WHERE name = ? ORDER BY id');
+      St := Db.Prepare('SELECT id, line, col, top_line, fold_state, active FROM file_views WHERE name = ? AND dir = :dir ORDER BY id');
       try
         St.Bind(1, Name);
         while St.Step do
@@ -1704,12 +2496,33 @@ begin
   end;
   E := SaveContext(True);
   if E <> '' then Err('Context: ' + E)
-  else Msg('Context written to ' + ContextDbOf(SessionDir) + '.');
+  else Msg('Context written to ' + StoreWhere(SessionDir) + '.');
 end;
 
 initialization
+  InitCriticalSection(CtxLock);
+  DirIds := TStringList.Create;
+  DirIds.CaseSensitive := True;
+  DirIds.Sorted := True;
+  Schemas := TStringList.Create;
+  Schemas.CaseSensitive := True;
+  KeyCache := specialize TDictionary<string, string>.Create;
+  Looked := TStringList.Create;
+  Looked.CaseSensitive := True;
+  Looked.Sorted := True;
+  Migrated := TStringList.Create;
+  ToolDirs := specialize TDictionary<string, string>.Create;
   RegisterCommand('save_context', @CmdSaveContext,
-    'Write the editing context now (session and file context in .otb/context.db; exiting does it too).');
+    'Write the editing context now (session and file context, in each directory''s .otb folder or the central otb.db: the context_store setting; exiting does it too).');
   FS := DefaultFormatSettings;
   FS.DecimalSeparator := '.';
+
+finalization
+  Schemas.Free;
+  DirIds.Free;
+  KeyCache.Free;
+  Looked.Free;
+  Migrated.Free;
+  ToolDirs.Free;
+  DoneCriticalSection(CtxLock);
 end.

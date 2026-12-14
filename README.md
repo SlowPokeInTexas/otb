@@ -41,8 +41,8 @@ least to spare people the painful build process.
 | `treesitter.pas` | Tree-sitter binding (runtime loaded at run time): grammars, outline queries, syntax trees |
 | `tools/build-treesitter.sh` | Fetches and builds the tree-sitter runtime and the bundled plugins' grammars |
 | `outline.pas` | The outline: the current file's symbols under the project pane's tree (universal ctags or the language's patterns) |
-| `taggen.pas` | Generates tags: ctags (tree-sitter when there is no ctags) jobs in a thread, one per directory at a time (a lock in its `.otb`), into `.otb/context.db`; the automatic runs |
-| `tagindex.pas` / `tagdlg.pas` | Reads tags from `context.db` or `tags` files (index, search, finding a tag's line again after edits); the Go to Symbol dialog |
+| `taggen.pas` | Generates tags: ctags and tree-sitter jobs in a thread, one per directory at a time (a lock file in the config folder), into the directory's context database; the faster tool first, then the other's set; the automatic runs |
+| `tagindex.pas` / `tagdlg.pas` | Reads tags from the context database (both tools' sets, merged) or `tags` files (index, search, finding a tag's line again after edits); the Go to Symbol dialog |
 | `tagfirst.pas` | Searches try the tags first: Find, prompted replace, File Find and File Replace start at a name's definition |
 | `bracenav.pas` | Block navigation (braces; Pascal begin..end, repeat..until) and word completion from the file |
 | `msgpane.pas` | The message pane: Messages, Errors, Console and Find views (and plugins' views) in a collapsible panel above the status bar |
@@ -53,12 +53,13 @@ least to spare people the painful build process.
 | `tstags.pas` | A file's tags from tree-sitter (`treesitter.tags` rules), with the check that falls back to ctags; without ctags, every file's (TTSTagger, by the outline query when a language has no tags rules) |
 | `projpane.pas` | The side pane: the project view (the start directory's files, the outline under them) and plugins' views, left of the editing windows |
 | `oskeys.pas` | The desktop's own keyboard shortcuts (KDE, GNOME, Windows) for the Keyboard dialog and Find Key |
-| `context.pas` | Editing context: the session and per-file context in `.otb/context.db` (SQLite) |
+| `context.pas` | Editing context (SQLite): the session, per-file context and tags, in each directory's `.otb/otb.db` or one central `otb.db` (`context_store`); moves older `.otb` folders |
+| `ctxnotice.pas` | Asks once where to keep context (central or per directory), and offers to add `.otb/` to a `.gitignore` |
 | `sqlite3static.pas` / `third_party/sqlite/` | SQLite, linked into otb: the amalgamation (public domain) and the calls otb uses; `tools/build-sqlite.sh` compiles it |
 | `options.pas` | The options by name (`app.option` and the Settings dialog both use it) |
 | `settings.pas` | The Settings dialog: category tree, search, `settings.ini`; the Lua `settings` table |
 | `diagnostics.pas` | Problems from language servers: underlines, gutter marks, hover tooltips, next / previous / list |
-| `includes.pas` | A project's C/C++ include directories (`.otb/includes`): scanned for header directories, given to clangd as `-I` flags |
+| `includes.pas` | A project's C/C++ include directories (kept with its context): scanned for header directories, given to clangd as `-I` flags |
 | `includedlg.pas` | Project > C/C++ Include Directories: the dialog that edits them |
 | `welcome.pas` | The Brief keys guide (first start, and Help > Brief Keys Guide) |
 | `extdeps.pas` | External programs (ctags, terminal, git, language servers): finding them, how to install them here, telling the user once (Help > External Programs) |
@@ -1297,7 +1298,7 @@ directory above the file with `compile_commands.json`,
 
 The first time, the list is every directory under the project that holds
 a header (`*.h`, `*.hh`, `*.hpp`, `*.hxx`), hidden ones (`.git`, `.otb`)
-left out; it is kept in `<project>/.otb/includes`, one directory a line
+left out; it is kept with the project's context (meta key `includes`), one directory a line
 (relative to the project, or absolute), and a later start reads it rather
 than scanning again. An unticked directory is kept as `-dir`, so Rescan
 leaves it off; a removed one comes back on Rescan. clangd gets the ticked
@@ -1338,8 +1339,24 @@ not shown yet.
 ### Tags
 
 Tags (made by Universal ctags) need no language server.
-**Tools > Generate Tags...** makes them (below) and keeps them in the
-`.otb/context.db` of the directory.
+**Tools > Generate Tags...** makes them (below) and keeps them with the
+directory's context (see [Editing context](#editing-context)).
+
+**Two tools, two sets.** Universal ctags and tree-sitter can both tag a
+whole tree. The first time a tree is tagged, the one that has been faster
+on this machine goes first (otb times every whole-tree run per tool in the
+central `otb.db`, table `tag_runs`, and compares the time per file of the
+last ten: this directory's when both tools have tagged it, else every
+directory's; ctags when there is no history yet). Editing goes on with
+those tags, and then the other tool, when it is installed too, adds its set
+in the background (a line in the Messages tab). Each tool keeps its own
+generation (`meta.tags_gen_ctags`, `meta.tags_gen_ts`); lookups merge them,
+and where both found the same name on the same line of a file,
+tree-sitter's tag is used (it knows where the symbol ends). A file tagged
+again later by one tool loses its rows in the other's set, so nothing stale
+is left. Measured here (2026-12): ctags was 3 to 10 times faster on C trees;
+on FreePascal's own sources tree-sitter was faster and found five times the
+symbols (ctags does not read `.inc` files as Pascal).
 
 **Tools > Go to Symbol...** (`tag_symbols`, also View > Tags, and Ctrl+T in
 the VS Code keymap) goes to any symbol of any tagged file. Type to search;
@@ -1389,7 +1406,7 @@ files they read. The outline shows the new tags at once.
 tag (`--print-language`, so your ctags excludes and options still apply), the
 files are shared out by size, and each thread runs its own ctags on its
 share, reads the tags and saves them in a scratch database of its own. When
-all are done the shares are copied into `.otb/context.db` as one new
+all are done the shares are copied into the context database as one new
 generation, and the old tags are dropped; until then lookups use the old
 ones, and stopping leaves them as they were. The status bar says how many
 threads it took. Option `tag_threads` (File > Settings > Tags) sets how many:
@@ -1407,7 +1424,7 @@ it and the file system's root are left alone, and nothing is generated with
 the editing context off.
 
 While it is on, otb also **keeps tags up to date**, for directories whose tags
-are in their `.otb/context.db` (a plain `tags` file is left as it is):
+are in their context database (a plain `tags` file is left as it is):
 
 - **Saving a file** re-tags just that file, in the background, about a second
   after the last save (several saves close together make one run).
@@ -1431,7 +1448,7 @@ in place of the file's stored ones, so a renamed symbol is found under its
 new name and no longer under the old one, and a definition that moved is
 found where it is now.
 
-**Saving a file writes its new tags into `.otb/context.db` at once**,
+**Saving a file writes its new tags into the context database at once**,
 replacing that file's rows, so they last without a re-tag of the tree. A
 line in the Messages tab says how many tags and where they came from.
 Lookups use the saved file's new tags at once, while the tree's index is
@@ -1456,17 +1473,21 @@ An otb runs one generation at a time; background ones wait their turn, and
 a command that would start another one says which is running instead.
 Several otbs generate at the same time when they are in different
 directories (each runs its own ctags, so together they may load the CPU
-fully); for the same directory, a lock in its `.otb` lets only one at a
-time, and the other tries again a little later. ctags' working files go in
-`.otb/tmp` beside the tags, not in the system's temp folder. **Tools > Stop Generating Tags** (`tag_stop`) stops
+fully); for the same directory, a lock file (in the config folder's `locks`)
+lets only one at a time, and the other tries again a little later. ctags'
+working files go in the config folder's `tmp`, or for a ctags installed as
+a snap in `~/snap/<name>/common/otb-tmp`, where the snap can see them (not
+the system's temp folder, which a snap has its own of). **Tools > Stop Generating Tags** (`tag_stop`) stops
 it. The old tags stay in use until the new ones are complete. The right end of the
 status bar says *Generating tags...* for as long as it takes.
 
 In Lua: `app.regenerate_tags([dir[, background]])` → the number of tags (nil
 when stopped), or true at once in the background; `app.generating_tags()` →
 the directory being done, or nil; `app.stop_tags()`; and
-`app.editing_locked()`. In the database, `tags` and `tag_files` hold the rows
-of generation `meta.tags_gen`.
+`app.editing_locked()`; `app.wait_tags([ms])` runs the background jobs
+(the other tool's set too) until none are left, for scripts. In the
+database, `tags` and `tag_files` hold the rows of each tool's generation
+(`meta.tags_gen_<tool>`).
 
 ## Message pane
 
@@ -1630,8 +1651,32 @@ remembers it. The fonts are `font_name` / `font_size` (the editor) and
 
 ## Editing context
 
-otb remembers where you were, in SQLite databases in hidden `.otb`
-directories (`.otb/context.db`).
+otb remembers where you were, in SQLite. Where is your choice, the
+`context_store` setting (File > Settings > Files > Where to keep context),
+asked once at the first start of 0.0.1.22:
+
+- **local** (the default, and how otb always worked): each directory has a
+  hidden `.otb` folder with its own database, `.otb/otb.db`. otb instances
+  in different directories never touch the same file. otb offers to add
+  `.otb/` to the project's `.gitignore` or to your global git ignore file
+  (`core.excludesFile`, else `~/.config/git/ignore`).
+- **central**: one database for all directories, `otb.db` in the config
+  folder (`~/.config/OTB/otb.db`; `%LOCALAPPDATA%\OTB\otb.db` on Windows).
+  Nothing is written into your directories, and read-only directories get
+  context too. Every otb instance shares the file: they read at the same
+  time, but writes take turns across all of them, so a big tag generation
+  in one instance can make another wait a moment to save.
+
+Either way the database has a `dirs` table with a row per directory, keyed
+by its full path with links resolved, and every other table has a `dir`
+column: a directory's settings and tags are a sub-tree of its row.
+Switching to central moves every `.otb` folder otb knows of into `otb.db`
+and deletes it (others when otb first comes to them; a line in the Messages
+tab says so). Switching back to local starts new `.otb` folders; what is in
+`otb.db` stays there. A `.otb/context.db` from before 0.0.1.22 is brought
+into the current form where it is (local) or moved (central).
+`app.context_db([dir])` returns the database and the key `dir` is kept
+under.
 
 - **The session** belongs to the directory otb was started in. Exiting
   writes it: the open files, the window layout (tiles and their sizes; in
@@ -1665,14 +1710,17 @@ directories (`.otb/context.db`).
   mode. Unsplitting it forgets the layout. A window shared with other files
   leaves what was stored alone.
 
-A directory that cannot be written to gets no context. `otb --no-context`
+With the local store, a directory that cannot be written to gets no
+context. `otb --no-context`
 neither restores nor writes anything, and `app.option("context", false)`
 in `init.lua` does the same from the start. `save_context` writes the
-context without exiting. Delete `.otb` to forget a directory.
+context without exiting. Delete `.otb` (local) or the directory's rows
+(central) to forget a directory.
 
-The tables (`files`, `file_folds`, `file_patterns`, `file_layout`,
-`file_views`, `session`, `session_buffers`, `session_windows`,
-`session_views`, `tags`, `tag_files`) are plain SQLite,
+The tables (`dirs`, `meta`, `files`, `file_folds`, `file_patterns`,
+`file_layout`, `file_views`, `session`, `session_buffers`,
+`session_windows`, `session_views`, `tags`, `tag_files`, `tag_runs`) are
+plain SQLite,
 so other tools can read them. `session_windows.layout` is the tile tree:
 `v<n>` is a view (`session_views.id`), `h<ratio>(a,b)` puts a beside b,
 and `s<ratio>(a,b)` puts a above b, where `<ratio>` is a's share.

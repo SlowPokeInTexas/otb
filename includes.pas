@@ -4,13 +4,14 @@ unit includes;
   server (clangd: as -I flags in its fallbackFlags, which it uses for a file
   no compile_commands.json or compile_flags.txt covers).
 
-  They are kept in <project>/.otb/includes, one directory a line, relative
+  They are kept with the project's context (context.pas: the meta key
+  "includes" of the project's directory), one directory a line, relative
   to the project when inside it ('.' is the project itself), else absolute;
   forward slashes. A line starting with '-' is a directory taken off the
   list: kept, so that scanning again does not bring it back. '#' starts a
   comment line.
 
-  With no such file the list is every directory under the project that
+  With no list kept yet, the list is every directory under the project that
   holds a header (*.h, *.hh, *.hpp, *.hxx), hidden directories (.git, .otb
   and the like) left out; it is saved then, so later starts read it rather
   than walk the tree again. include_dirs (Project > C/C++ Include
@@ -30,8 +31,7 @@ type
   end;
   TIncludeDirs = array of TIncludeDir;
 
-{ the file the project's list is kept in ('' : the project has no place for
-  it, e.g. it cannot be written) }
+{ where the project's list is kept, for telling the user }
 function IncludesFile(const Root: string): string;
 { the stored list; False when there is none yet }
 function LoadIncludes(const Root: string; out Dirs: TIncludeDirs): Boolean;
@@ -66,10 +66,12 @@ begin
   Result := StringReplace(S, '\', '/', [rfReplaceAll]);
 end;
 
+const
+  IncludesKey = 'includes';
+
 function IncludesFile(const Root: string): string;
 begin
-  Result := ContextFolder(Root, False);
-  if Result <> '' then Result := IncludeTrailingPathDelimiter(Result) + 'includes';
+  Result := StoreWhere(Root);
 end;
 
 function StoredForm(const Root, D: string): string;
@@ -98,17 +100,17 @@ end;
 
 function LoadIncludes(const Root: string; out Dirs: TIncludeDirs): Boolean;
 var
-  FN, S: string;
+  T, S: string;
   L: TStringList;
   I, N: Integer;
 begin
   Dirs := nil;
-  FN := IncludesFile(Root);
-  Result := (FN <> '') and FileExists(FN);
+  T := DirValue(Root, IncludesKey);
+  Result := T <> '';
   if not Result then Exit;
   L := TStringList.Create;
   try
-    L.LoadFromFile(FN);
+    L.Text := T;
     SetLength(Dirs, L.Count);
     N := 0;
     for I := 0 to L.Count - 1 do
@@ -129,20 +131,16 @@ end;
 
 procedure SaveIncludes(const Root: string; const Dirs: TIncludeDirs);
 var
-  FN: string;
   L: TStringList;
   I: Integer;
 begin
-  if ContextFolder(Root, True) = '' then
-    raise Exception.CreateFmt('Cannot keep the include directories of %s (no .otb folder).', [Root]);
-  FN := IncludesFile(Root);
   L := TStringList.Create;
   try
     L.LineBreak := #10;
     L.Text := FileHeader;
     for I := 0 to High(Dirs) do
       if Dirs[I].Used then L.Add(Dirs[I].Dir) else L.Add('-' + Dirs[I].Dir);
-    L.SaveToFile(FN);
+    SetDirValue(Root, IncludesKey, L.Text);
   finally
     L.Free;
   end;

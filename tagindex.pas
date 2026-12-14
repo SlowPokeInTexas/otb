@@ -2,9 +2,14 @@ unit tagindex;
 
 { Reads tags, for going to symbols, searching them and filling the outline.
 
-  A tag source is a directory's context database (.otb/context.db) with tags
-  in it (taggen.pas puts them there), or a `tags` file made by ctags outside
-  otb. When a directory has both, the database is used.
+  A tag source is a directory's tags in its context database (context.pas:
+  its .otb folder's otb.db, or the central otb.db; taggen.pas puts them
+  there), named <dir>/<otb tags> (TagSourceName), or a `tags` file made by
+  ctags outside otb. When a directory has both, the database's are used. A
+  directory's tags in otb.db can come from two tools, ctags and tree-sitter,
+  each with a set of its own: an index has both, and where both have the
+  same name on the same line of a file, tree-sitter's (which knows where
+  the symbol ends and what it is in).
 
   LoadTagIndex keeps a source's text and a small record per tag (where its
   name is, which source file it is in); the rest of a tag is taken apart only
@@ -13,8 +18,9 @@ unit tagindex;
   worker thread and the main thread can share one.
 
   Which sources count: the ones up the tree from the current file, from the
-  directory otb was started in and from the project pane's folder, and every
-  one otb has generated (remembered in ConfigDir/tagfiles). }
+  directory otb was started in and from the project pane's folder, every
+  one otb has generated (remembered in ConfigDir/tagfiles) and, with the
+  central store, every directory with tags in it. }
 
 {$mode objfpc}{$H+}
 
@@ -87,7 +93,7 @@ function TagFileLine(const E: TTagEntry): string;
   ctags had written them; their file names are absolute. It has FileName
   even when Entries is empty, so it stands in for that file's stored tags. }
 function TagIndexOf(const FileName: string; const Entries: TTagEntries): ITagIndex;
-{ FileName is a context database (not a tags file) }
+{ FileName names tags in a context database (not a tags file) }
 function IsTagDb(const FileName: string): Boolean;
 { the directory a source's tags are for }
 function TagSourceDir(const FileName: string): string;
@@ -203,16 +209,9 @@ type
     procedure Execute; override;
   end;
 
-  TStamp = record
-    FileName: string;
-    Size, Age: Int64;
-    Stamp: string;        // '' no tags in it
-  end;
-
 var
   CacheLock: TRTLCriticalSection;
   Cache: array of TCached;
-  Stamps: array of TStamp;
   Epoch: Integer;             // raised by ForgetTagIndex: older reloads lose
   Loaders: TList;             // TIndexLoader running or waiting to finish
 
@@ -311,7 +310,7 @@ var
   St: TCtxStmt;
 begin
   Result := '';
-  St := Db.Prepare('SELECT value FROM meta WHERE key = ?');
+  St := Db.Prepare('SELECT value FROM meta WHERE key = ? AND dir = :dir');
   try
     St.Bind(1, Key);
     if St.Step then Result := St.Str(0);
@@ -325,44 +324,77 @@ var
   Db: TCtxDb;
   St: TCtxStmt;
   Ids: specialize TDictionary<Int64, Integer>;
-  Gen: Int64;
+  Seen: TIntDict;      // file, name and line of the tags read so far
+  Gens: array of Int64;
+  G: Integer;
   Id, P: Integer;
-  Name: string;
+  Name, Line, Key: string;
 begin
   Ids := specialize TDictionary<Int64, Integer>.Create;
-  Db := TCtxDb.OpenRead(FileName);
+  Seen := nil;
+  Db := OpenContextRead(TagSourceDir(FileName));
+  if Db = nil then raise Exception.Create('no tags');
   try
-    // one generation, whatever is written meanwhile
+    // one generation per tool, whatever is written meanwhile
     Db.Exec('BEGIN');
     FStamp := MetaValue(Db, 'tags_stamp');
-    Gen := StrToInt64Def(MetaValue(Db, 'tags_gen'), -1);
-    St := Db.Prepare('SELECT id, path FROM tag_files WHERE gen = ?');
+    Gens := nil;
+    // tree-sitter's first: they win a tie
+    St := Db.Prepare('SELECT value FROM meta WHERE key LIKE ''tags_gen_%'' AND dir = :dir' +
+      ' ORDER BY key DESC');
     try
-      St.Bind(1, Gen);
-      while St.Step do Ids.AddOrSetValue(St.Int(0), AddFile(St.Str(1)));
-    finally
-      St.Free;
-    end;
-    St := Db.Prepare('SELECT file, name, whole, kind, scope, signature, line, end_line,' +
-      ' pattern FROM tags WHERE gen = ? ORDER BY rowid');
-    try
-      St.Bind(1, Gen);
       while St.Step do
       begin
-        if not Ids.TryGetValue(St.Int(0), Id) then Continue;
-        Name := St.Str(1);
-        P := FLen + 1;
-        Append(Name + #1 + St.Str(2) + #1 + St.Str(3) + #1 + St.Str(4) + #1 + St.Str(5) +
-          #1 + St.Str(6) + #1 + St.Str(7) + #1 + St.Str(8) + #10);
-        AddTag(P, Length(Name), Id);
+        SetLength(Gens, Length(Gens) + 1);
+        Gens[High(Gens)] := StrToInt64Def(St.Str(0), -1);
       end;
     finally
       St.Free;
+    end;
+    if Length(Gens) > 1 then Seen := TIntDict.Create;
+    for G := 0 to High(Gens) do
+    begin
+      Ids.Clear;
+      St := Db.Prepare('SELECT id, path FROM tag_files WHERE gen = ? AND dir = :dir');
+      try
+        St.Bind(1, Gens[G]);
+        while St.Step do Ids.AddOrSetValue(St.Int(0), AddFile(St.Str(1)));
+      finally
+        St.Free;
+      end;
+      St := Db.Prepare('SELECT file, name, whole, kind, scope, signature, line, end_line,' +
+        ' pattern FROM tags WHERE gen = ? AND dir = :dir ORDER BY file, rowid');
+      try
+        St.Bind(1, Gens[G]);
+        while St.Step do
+        begin
+          if not Ids.TryGetValue(St.Int(0), Id) then Continue;
+          Name := St.Str(1);
+          Line := St.Str(6);
+          if Seen <> nil then
+          begin
+            Key := IntToStr(Id) + #1 + Name + #1 + Line;
+            if G > 0 then
+            begin
+              if Seen.ContainsKey(Key) then Continue;
+            end
+            else
+              Seen.AddOrSetValue(Key, 0);
+          end;
+          P := FLen + 1;
+          Append(Name + #1 + St.Str(2) + #1 + St.Str(3) + #1 + St.Str(4) + #1 + St.Str(5) +
+            #1 + Line + #1 + St.Str(7) + #1 + St.Str(8) + #10);
+          AddTag(P, Length(Name), Id);
+        end;
+      finally
+        St.Free;
+      end;
     end;
     Db.Exec('COMMIT');
   finally
     Db.Free;
     Ids.Free;
+    Seen.Free;
   end;
   SetLength(FText, FLen);
   SetLength(FTags, FCount);
@@ -779,70 +811,144 @@ end;
 
 function IsTagDb(const FileName: string): Boolean;
 begin
-  Result := (ExtractFileName(FileName) = ContextDbName) and
-    (ExtractFileName(ExtractFileDir(FileName)) = ContextDirName);
+  Result := ExtractFileName(FileName) = TagSourceMark;
 end;
 
 function TagSourceDir(const FileName: string): string;
 begin
   Result := ExtractFileDir(FileName);
-  if IsTagDb(FileName) then Result := ExtractFileDir(Result);
 end;
 
-{ names a database's present tags; '' when there are none. The database is
-  asked only when its file has changed. }
-function TagStamp(const FileName: string): string;
 var
-  I, K: Integer;
-  Size, Age: Int64;
+  DirStamps: specialize TDictionary<string, string> = nil;   // DirKey -> tags_stamp
+  StampsAt: QWord = 0;
+  StampsEpoch: Integer = -1;
+
+const
+  StampsFor = 1000;   // ms otb.db's stamps are trusted (others may write)
+
+{ the stamps of every directory with tags in otb.db, read again when they
+  are older than StampsFor or otb.db changed here (CacheLock held) }
+procedure RefreshStamps;
+var
   Db: TCtxDb;
   St: TCtxStmt;
-  Has: Boolean;
 begin
-  Result := '';
-  Age := FileAgeUTF8(FileName);
-  if (Age < 0) or not ContextAvailable then Exit;
-  Size := FileSizeUtf8(FileName);
-  EnterCriticalSection(CacheLock);
+  if (DirStamps <> nil) and (StampsEpoch = ContextEpoch) and
+    (GetTickCount64 - StampsAt < StampsFor) then Exit;
+  if DirStamps = nil then DirStamps := specialize TDictionary<string, string>.Create;
+  StampsEpoch := ContextEpoch;
+  StampsAt := GetTickCount64;
+  Db := OpenCentralDb(True);
+  if Db = nil then
+  begin
+    DirStamps.Clear;
+    Exit;
+  end;
   try
-    K := -1;
-    for I := 0 to High(Stamps) do
-      if Stamps[I].FileName = FileName then K := I;
-    if K >= 0 then
-    begin
-      Result := Stamps[K].Stamp;
-      if (Stamps[K].Size = Size) and (Stamps[K].Age = Age) then Exit;
-    end;
     try
-      Db := TCtxDb.OpenRead(FileName);
+      St := Db.Prepare('SELECT d.path, m.value FROM meta m JOIN dirs d ON d.id = m.dir' +
+        ' WHERE m.key = ''tags_stamp'' AND EXISTS (SELECT 1 FROM meta g' +
+        ' WHERE g.dir = m.dir AND g.key LIKE ''tags_gen_%'')');
       try
-        // databases from before there were tags have no tables for them
-        Has := False;
-        St := Db.Prepare('SELECT 1 FROM sqlite_master WHERE name = ''tags''');
-        try
-          Has := St.Step;
-        finally
-          St.Free;
-        end;
-        if Has then Result := MetaValue(Db, 'tags_stamp') else Result := '';
+        DirStamps.Clear;
+        while St.Step do DirStamps.AddOrSetValue(St.Str(0), St.Str(1));
       finally
-        Db.Free;
+        St.Free;
       end;
     except
-      Exit;   // busy: what was known stands; asked again next time
+      // busy, or no tables yet: what was known stands
     end;
-    if K < 0 then
-    begin
-      K := Length(Stamps);
-      SetLength(Stamps, K + 1);
-      Stamps[K].FileName := FileName;
+  finally
+    Db.Free;
+  end;
+end;
+
+type
+  TLocalStamp = record
+    FileName: string;
+    Age, Size, WalAge, WalSize: Int64;
+    Stamp: string;        // '' no tags in it
+  end;
+
+var
+  LocalStamps: array of TLocalStamp;
+
+{ a .otb folder's database: its stamp, read only when the file changed
+  (CacheLock held) }
+function LocalStamp(const Dir: string): string;
+var
+  FN: string;
+  Age, Size, WAge, WSize: Int64;
+  I, K: Integer;
+  Db: TCtxDb;
+  St: TCtxStmt;
+begin
+  Result := '';
+  FN := ContextDbOf(Dir);
+  Age := FileAgeUTF8(FN);
+  if Age < 0 then Exit;
+  Size := FileSizeUtf8(FN);
+  // commits sit in the write-ahead log until a checkpoint
+  WAge := FileAgeUTF8(FN + '-wal');
+  WSize := FileSizeUtf8(FN + '-wal');
+  K := -1;
+  for I := 0 to High(LocalStamps) do
+    if LocalStamps[I].FileName = FN then K := I;
+  if (K >= 0) and (LocalStamps[K].Age = Age) and (LocalStamps[K].Size = Size) and
+    (LocalStamps[K].WalAge = WAge) and (LocalStamps[K].WalSize = WSize) then
+    Exit(LocalStamps[K].Stamp);
+  try
+    Db := OpenContextRead(Dir);
+    if Db <> nil then
+    try
+      St := Db.Prepare('SELECT 1 FROM meta WHERE key LIKE ''tags_gen_%'' AND dir = :dir');
+      try
+        if St.Step then Result := MetaValue(Db, 'tags_stamp');
+      finally
+        St.Free;
+      end;
+    finally
+      Db.Free;
     end;
-    Stamps[K].Size := Size;
-    Stamps[K].Age := Age;
-    Stamps[K].Stamp := Result;
+  except
+    if K >= 0 then Result := LocalStamps[K].Stamp;
+    Exit;   // busy: what was known stands; asked again next time
+  end;
+  if K < 0 then
+  begin
+    if Length(LocalStamps) >= 256 then Delete(LocalStamps, 0, 1);
+    K := Length(LocalStamps);
+    SetLength(LocalStamps, K + 1);
+    LocalStamps[K].FileName := FN;
+  end;
+  LocalStamps[K].Age := Age;
+  LocalStamps[K].Size := Size;
+  LocalStamps[K].WalAge := WAge;
+  LocalStamps[K].WalSize := WSize;
+  LocalStamps[K].Stamp := Result;
+end;
+
+{ names Dir's present tags; '' when it has none }
+function DirTagStamp(const Dir: string): string;
+var
+  K: string;
+begin
+  EnterCriticalSection(CacheLock);
+  try
+    if not UsingCentral then Exit(LocalStamp(Dir));
+    K := DirKey(Dir);
+    RefreshStamps;
+    if not DirStamps.TryGetValue(K, Result) then Result := '';
   finally
     LeaveCriticalSection(CacheLock);
   end;
+end;
+
+{ names a source's present tags in otb.db; '' when there are none }
+function TagStamp(const FileName: string): string;
+begin
+  Result := DirTagStamp(TagSourceDir(FileName));
 end;
 
 function TagSourceKey(const FileName: string): string;
@@ -972,8 +1078,8 @@ begin
   try
     for I := High(Cache) downto 0 do
       if Cache[I].FileName = FileName then Delete(Cache, I, 1);
-    for I := High(Stamps) downto 0 do
-      if Stamps[I].FileName = FileName then Delete(Stamps, I, 1);
+    StampsAt := 0;   // otb.db's stamps are read again
+    LocalStamps := nil;
     Inc(Epoch);
   finally
     LeaveCriticalSection(CacheLock);
@@ -1017,9 +1123,6 @@ begin
       Cache[K].Size := FileSizeUtf8(FFileName);
       Cache[K].Age := FileAgeUTF8(FFileName);
       Cache[K].Stamp := (FIndex as TTagIndex).FStamp;
-      // the stamp is read again, not judged by the file's size and age
-      for I := High(Stamps) downto 0 do
-        if Stamps[I].FileName = FFileName then Delete(Stamps, I, 1);
       Ok := True;
     end;
   finally
@@ -1061,8 +1164,7 @@ end;
 
 function TagSourceIn(const Dir: string): string;
 begin
-  Result := ContextDbOf(Dir);
-  if FileExists(Result) and (TagStamp(Result) <> '') then Exit;
+  if DirTagStamp(Dir) <> '' then Exit(TagSourceName(Dir));
   Result := IncludeTrailingPathDelimiter(Dir) + 'tags';
   if not FileExists(Result) then Result := '';
 end;
@@ -1071,6 +1173,8 @@ function FindTagsFrom(D: string; out Dir: string): string;
 var
   P: string;
 begin
+  // an older .otb folder is brought up to date (or moved) first
+  MigrateLegacyAbove(D);
   repeat
     Result := TagSourceIn(D);
     if Result <> '' then
@@ -1163,14 +1267,30 @@ begin
   if context.SessionDir <> '' then AddTagsAbove(Result, context.SessionDir)
   else AddTagsAbove(Result, GetCurrentDir);
   if ProjectPane <> nil then AddTagsAbove(Result, ProjectPane.Root);
+  // with the central store, every directory with tags in it
+  if UsingCentral then
+  begin
+    EnterCriticalSection(CacheLock);
+    try
+      RefreshStamps;
+      for FN in DirStamps.Keys do AddTagFile(Result, TagSourceName(FN));
+    finally
+      LeaveCriticalSection(CacheLock);
+    end;
+  end;
   L := TStringList.Create;
   try
     LoadRemembered(L);
     for I := 0 to L.Count - 1 do
       if L[I] <> '' then
       begin
-        // a directory's tags file may have given way to its database
-        FN := TagSourceIn(TagSourceDir(L[I]));
+        // a directory's tags file may have given way to its database; the
+        // .otb/context.db older otbs remembered is the directory's
+        FN := L[I];
+        if (ExtractFileName(FN) = LegacyDbName) and
+          (ExtractFileName(ExtractFileDir(FN)) = ContextDirName) then
+          FN := ExtractFileDir(FN);
+        FN := TagSourceIn(TagSourceDir(FN));
         if FN <> '' then AddTagFile(Result, FN);
       end;
   finally
@@ -1403,7 +1523,8 @@ initialization
 finalization
   EndLoaders;
   Cache := nil;
-  Stamps := nil;
+  FreeAndNil(DirStamps);
+  LocalStamps := nil;
   // a thread still in it (an outline worker that outlived the wait at exit):
   // leave the lock to the process' end rather than fail destroying it
   if TryEnterCriticalSection(CacheLock) <> 0 then

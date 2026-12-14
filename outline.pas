@@ -590,8 +590,8 @@ begin
   begin
     // the text as it is now, under the same name so ctags picks the parser
     if Inp.FileName <> '' then FN := ExtractFileName(Inp.FileName) else FN := 'untitled';
-    // in the project's .otb/tmp: ctags (a snap's, say) may have a /tmp of its own
-    Tmp := IncludeTrailingPathDelimiter(ProjectTempDir) + 'outline-' +
+    // in otb's working folder: ctags (a snap's, say) may have a /tmp of its own
+    Tmp := IncludeTrailingPathDelimiter(WorkTempDir(Exe)) + 'outline-' +
       IntToStr(GetProcessID) + '-' + IntToStr(InterLockedIncrement(TempCounter));
     ForceDirectories(Tmp);
     FN := IncludeTrailingPathDelimiter(Tmp) + FN;

@@ -154,8 +154,16 @@ begin
     'Opening files from the command line hands them to the otb already running.',
     'instance window open');
   Add('Files', 'context', 'Remember editing context',
-    'Remember the session and each file''s position, folds and marks in .otb/context.db.',
-    'session restore position database');
+    'Remember the session and each file''s position, folds and marks (where: Where to keep ' +
+    'context).', 'session restore position database');
+  Add('Files', 'context_store', 'Where to keep context',
+    'local: a hidden .otb folder in each directory (its own database; otb instances in ' +
+    'different directories never wait on each other). central: one database for all ' +
+    'directories, otb.db in the config folder, and nothing written into your directories; ' +
+    'every otb instance shares it, so their writes take turns. Choosing central moves the ' +
+    '.otb folders otb knows of into it (others when otb comes to them) and deletes them; ' +
+    'choosing local again starts new .otb folders (what is in otb.db stays there).',
+    'session database sqlite folder gitignore central local otb.db', ssSelf, 'local|central');
   AddDialog('Files', 'customize', 'Startup script (init.lua)',
     'Open init.lua, the Lua script that runs at every start, after these settings.',
     'lua script startup customize');

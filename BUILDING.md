@@ -128,11 +128,13 @@ cannot break otb, but building needs a C compiler
 that object file first: run `tools/build-sqlite.sh` once (again after
 updating the SQLite source; it rebuilds only when the source is newer).
 
-The databases (`.otb/context.db`) use SQLite's write-ahead log
-(`journal_mode=WAL`, `synchronous=NORMAL`): readers never block the writer,
-and commits wait for the disk only at checkpoints. Beside each database are
-its `context.db-wal` and `context.db-shm` files while it is open. WAL needs
-a local filesystem; a `.otb` on a network share (NFS, SMB) may not work.
+The context databases (each directory's `.otb/otb.db`, or the central
+`otb.db` in the config folder: the `context_store` setting) use SQLite's
+write-ahead log (`journal_mode=WAL`, `synchronous=NORMAL`): readers never
+block the writer, and commits wait for the disk only at checkpoints. Beside
+each database are its `otb.db-wal` and `otb.db-shm` files while it is open.
+WAL needs a local filesystem; a `.otb` (or a config folder) on a network
+share (NFS, SMB) may not work.
 
 | Library             | Required?                                                           | Linux file          | Fedora                               | Debian / Ubuntu            | Windows                                |
 | ------------------- | ------------------------------------------------------------------- | ------------------- | ------------------------------------ | -------------------------- | -------------------------------------- |
