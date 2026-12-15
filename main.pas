@@ -388,7 +388,7 @@ uses
   {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF} welcome, ctxnotice, diagnostics, luaapi, appearance, about, lsp, commands, defaults, edcore, cmdbrief, cmdextra, cmdtools, cmddlg,
   cmdemul, keymaps, cmdmdi, cmdfold, context, plugins, languages, folding,
   projpane, gutter, msgpane, outline, filewatch, instance, openfiles, taggen, tagfresh, settings, bracenav,
-  extdeps, bigfold, viewtabs, viewcmds, SynEditTypes{$IFDEF LCLGTK2}, gtk2{$ENDIF};
+  extdeps, bigfold, viewtabs, viewcmds, splash, SynEditTypes{$IFDEF LCLGTK2}, gtk2{$ENDIF};
 
 { again: compiling the units above can reset it (a uses cycle) }
 {$WARN 5024 OFF}
@@ -568,8 +568,10 @@ begin
   // editing context: kept in otb.db (context.pas), under this directory and
   // each file's
   SessionDir := GetCurrentDir;
+  SplashStep('Clearing what an earlier otb left');
   CleanWorkTemp;   // working files a crashed otb left
   // the project pane, left of every editing window
+  SplashStep('Loading the project pane');
   ProjectPane := TProjectPane.CreatePane(Self, Self);
   ProjectPane.SetRoot(SessionDir);
   ProjectPane.LoadState;
@@ -582,14 +584,19 @@ begin
   MessagePane.LoadState;
   for I := 1 to ParamCount do
     if ParamStr(I) = '--no-context' then ContextEnabled := False;
-  // .otb folders (otb before 0.0.1.22) here, above here and where tags were
-  // made move into otb.db; the notice comes once the window is up
+  // .otb folders (otb before 0.0.1.22) here and above here are brought up
+  // to date (with the central store: moved into otb.db) now, as their
+  // context is used at once. Those of the other directories where tags were
+  // made: with the central store in the background, once the window is up;
+  // with the local one when otb comes to each. The notice comes once the
+  // window is up.
+  SplashStep('Looking for older .otb folders to move');
   try
     MigrateLegacyAbove(SessionDir);
-    MigrateRemembered;
   except
   end;
   // the size and place it had when last closed here
+  SplashStep('Restoring the window');
   try
     RestoreMainWindow;
   except
@@ -601,10 +608,12 @@ begin
   Opened := TList.Create;
   Named := TStringList.Create;
   try
+    SplashStep('Opening files');
     CommandLineFiles(Named);
     FilesNamed := Named.Count > 0;
     for I := 0 to Named.Count - 1 do
       try
+        SplashDetail(Named[I]);
         Opened.Add(OpenBuffer(Named[I]));
       except
         on E: Exception do ShowMsg(E.Message, True);
@@ -631,6 +640,7 @@ begin
     Opened.Free;
   end;
 
+  SplashStep('Loading settings, scripts and plugins');
   FLua := TLuaHost.Create;
   InitScripts;
   FoldsReady := True;
@@ -642,10 +652,14 @@ begin
         Editor.CaretXY := Point(Buffer.Caret.X, Max(1, Buffer.AbsToWin(Buffer.Caret.Y)));
         Editor.TopLine := Max(1, Buffer.AbsToWin(Buffer.TopLine));
       end;
+  SplashStep('Watching files');
   InitFileWatch;
   InitOpenFiles;
+  SplashStep('Checking the tags');
   AutoTagDir(SessionDir);   // after init.lua, which may set the option
   // no files named: carry on where the last session here stopped
+  if FilesNamed then SplashStep('Restoring the files' + #39 + ' layouts')
+  else SplashStep('Restoring the session');
   if not FilesNamed then
   try
     RestoreSession;
@@ -668,6 +682,8 @@ begin
       Scripted := True;
     end;
   // the first time on this system: the Brief keys guide, and a look for ctags
+  SplashStep('Finishing');
+  MigrateRememberedInBackground;
   if not Scripted then
   begin
     MaybeShowWelcome;
@@ -738,6 +754,7 @@ var
 begin
   OnLanguagesChanged := nil;
   Application.RemoveOnShowHintHandler(@StatusBarShowHint);
+  StopBackgroundMigration;
   DoneTags;
   DoneFileWatch;
   DoneOpenFiles;
@@ -771,7 +788,15 @@ begin
 end;
 
 procedure TMainForm.FormShow(Sender: TObject);
+var
+  Slow: string;
 begin
+  // the window is up: the start-up one goes, and a slow start says why
+  if SplashShowing then
+  begin
+    Slow := HideSplash;
+    if Slow <> '' then ShowMsg(Slow);
+  end;
   // the menu items have widgets only now, so their key text can be set
   FMenuBar.ShowKeys(@KeyForCommand);
   FocusActive;

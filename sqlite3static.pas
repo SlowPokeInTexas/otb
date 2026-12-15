@@ -64,6 +64,8 @@ const
 function sqlite3_open_v2(filename: PChar; ppDb: ppsqlite3; flags: cint; zVfs: PChar): cint; cdecl; SQLEXT;
 function sqlite3_close(db: psqlite3): cint; cdecl; SQLEXT;
 function sqlite3_busy_timeout(db: psqlite3; ms: cint): cint; cdecl; SQLEXT;
+{ calls cb(arg) every nOps steps of a statement; cb = nil stops it }
+procedure sqlite3_progress_handler(db: psqlite3; nOps: cint; cb: Pointer; arg: Pointer); cdecl; SQLEXT;
 function sqlite3_errmsg(db: psqlite3): PChar; cdecl; SQLEXT;
 function sqlite3_exec(db: psqlite3; sql: PChar; callback: Pointer; arg: Pointer;
   errmsg: PPChar): cint; cdecl; SQLEXT;

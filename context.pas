@@ -103,6 +103,9 @@ type
     { an existing database, never written to }
     constructor OpenRead(const FileName: string);
     procedure BusyTimeout(Ms: Integer);
+    { keeps the start-up window painted through long statements (on the
+      main thread, while it is up) }
+    procedure KeepSplashAlive;
     destructor Destroy; override;
     { runs SQL; :dir in it is the directory's id }
     procedure Exec(const SQL: string);
@@ -143,8 +146,10 @@ function UsingCentral: Boolean;
 function StoreChosen: Boolean;
 { 'central' or 'local' }
 function StoreName: string;
-{ chooses the store; going central moves the .otb folders otb knows of
-  (and the rest when it meets them) into otb.db }
+{ chooses the store; going central moves the start directory's .otb
+  folders into otb.db at once, those of the other directories otb knows of
+  in the background (MigrateRememberedInBackground), and the rest when it
+  meets them. Going local stops a background move. }
 procedure SetStore(Central: Boolean);
 
 { the central database }
@@ -193,8 +198,20 @@ function TagLockFile(const Dir: string): string;
   run (per store). Safe on any thread. }
 procedure MigrateLegacyAbove(const Dir: string);
 { the same for the directories otb remembers making tags for
-  (ConfigDir/tagfiles) }
-procedure MigrateRemembered;
+  (ConfigDir/tagfiles); Background: on a thread other than the main one,
+  each big tag table a chunk at a time, so that other writers do not wait }
+procedure MigrateRemembered(Background: Boolean = False);
+{ MigrateRemembered on a thread of its own (the central store only: with
+  the local one each directory is brought up to date when otb comes to it).
+  Says in the status bar what it is moving and, at the end, what it moved. }
+procedure MigrateRememberedInBackground;
+{ stops a background move after the chunk it is at, and waits for it (at
+  exit; the directory it was at is moved again next time) }
+procedure StopBackgroundMigration;
+var
+  { lists the directories a background move moved (ctxnotice.pas: the
+    Messages tab) }
+  OnMovedInBackground: procedure(const Dirs: TStringArray) = nil;
 { the directories moved into otb.db since the last call }
 function TakeMigrated: TStringArray;
 
@@ -234,7 +251,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} Process, FileUtil, md5, Generics.Collections,
-  main, commands, cmdbrief, cmdextra, edcore;
+  main, commands, cmdbrief, cmdextra, edcore, splash;
 
 type
   TList = Classes.TList;   // not Generics.Collections'
@@ -332,6 +349,18 @@ end;
 procedure TCtxDb.BusyTimeout(Ms: Integer);
 begin
   sqlite3_busy_timeout(FDb, Ms);
+end;
+
+function SplashProgress(Arg: Pointer): cint; cdecl;
+begin
+  SplashPulse;
+  Result := 0;   // go on
+end;
+
+procedure TCtxDb.KeepSplashAlive;
+begin
+  if SplashShowing and (GetCurrentThreadId = MainThreadID) then
+    sqlite3_progress_handler(FDb, 100000, @SplashProgress, nil);
 end;
 
 destructor TCtxDb.Destroy;
@@ -1035,11 +1064,54 @@ begin
     [Table, Cols, Cols, Table, Where]));
 end;
 
+var
+  MigrateStop: Boolean = False;   // a background move is to stop
+
+{ Insert (INSERT ... SELECT ... FROM old.tags WHERE ...) in transactions of
+  its own, 50,000 rows of old.tags each, so that a big tree's tags do not
+  keep the other writers of the database waiting for a minute. The
+  transaction that is open is committed first and begun again after. Until
+  the move ends readers may see some of the directory's tags; if it stops,
+  the old database stays and is moved again, from the start. }
+procedure CopyTagsChunked(Db: TCtxDb; const Insert: string);
+const
+  Chunk = 50000;
+var
+  St: TCtxStmt;
+  Lo, Hi, A: Int64;
+begin
+  St := Db.Prepare('SELECT min(rowid), max(rowid) FROM old.tags');
+  try
+    St.Step;
+    Lo := St.Int(0);
+    Hi := St.Int(1);
+  finally
+    St.Free;
+  end;
+  Db.Exec('COMMIT');
+  A := Lo;
+  while A <= Hi do
+  begin
+    if MigrateStop then raise ECtxError.Create('stopped');
+    Db.Exec('BEGIN IMMEDIATE');
+    Db.Exec(Format('%s AND old.tags.rowid BETWEEN %d AND %d', [Insert, A, A + Chunk - 1]));
+    Db.Exec('COMMIT');
+    Inc(A, Chunk);
+  end;
+  Db.Exec('BEGIN IMMEDIATE');
+end;
+
+{ Insert into main.tags, at once or (Chunked) by CopyTagsChunked }
+procedure CopyTags(Db: TCtxDb; const Insert: string; Chunked: Boolean);
+begin
+  if Chunked then CopyTagsChunked(Db, Insert) else Db.Exec(Insert);
+end;
+
 { the database OldFile (older or a .otb folder's otb.db) and the include
   list IncFile ('' none) into Db, below its directory. What they hold wins
   over what Db has for the directory (an older otb may have written them
   after a move), group by group, so that nothing they lack is lost. }
-procedure ImportInto(Db: TCtxDb; const OldFile, IncFile: string);
+procedure ImportInto(Db: TCtxDb; const OldFile, IncFile: string; Chunked: Boolean = False);
 var
   St: TCtxStmt;
   Tool, OldGen, W, InName: string;
@@ -1120,10 +1192,11 @@ begin
               Db.Exec(Format('INSERT INTO main.tag_files (dir, gen, id, path) SELECT :dir, gen, id, path' +
                 ' FROM old.tag_files WHERE dir = %0:d AND gen IN (SELECT CAST(value AS INTEGER)' +
                 ' FROM old.meta WHERE key LIKE ''tags_gen_%%'' AND dir = %0:d)', [OldId]));
-              Db.Exec(Format('INSERT INTO main.tags (dir, gen, file, name, pattern, whole, kind, scope,' +
+              CopyTags(Db, Format('INSERT INTO main.tags (dir, gen, file, name, pattern, whole, kind, scope,' +
                 ' signature, line, end_line) SELECT :dir, gen, file, name, pattern, whole, kind, scope,' +
                 ' signature, line, end_line FROM old.tags WHERE dir = %0:d AND gen IN (SELECT CAST(value' +
-                ' AS INTEGER) FROM old.meta WHERE key LIKE ''tags_gen_%%'' AND dir = %0:d)', [OldId]));
+                ' AS INTEGER) FROM old.meta WHERE key LIKE ''tags_gen_%%'' AND dir = %0:d)', [OldId]),
+                Chunked);
             end;
           finally
             St.Free;
@@ -1153,9 +1226,10 @@ begin
               ' DELETE FROM main.meta WHERE dir = :dir AND key LIKE ''tags_gen_%''');
             Db.Exec(Format('INSERT INTO main.tag_files (dir, gen, id, path) SELECT :dir, 1, id, path' +
               ' FROM old.tag_files WHERE gen = %d', [StrToInt64(OldGen)]));
-            Db.Exec(Format('INSERT INTO main.tags (dir, gen, file, name, pattern, whole, kind, scope,' +
+            CopyTags(Db, Format('INSERT INTO main.tags (dir, gen, file, name, pattern, whole, kind, scope,' +
               ' signature, line, end_line) SELECT :dir, 1, file, name, pattern, whole, kind, scope,' +
-              ' signature, line, end_line FROM old.tags WHERE gen = %d', [StrToInt64(OldGen)]));
+              ' signature, line, end_line FROM old.tags WHERE gen = %d', [StrToInt64(OldGen)]),
+              Chunked);
             Db.Exec(Format('INSERT OR REPLACE INTO main.meta (dir, key, value) VALUES (:dir, ''tags_gen_%s'', ''1'')',
               [Tool]));
             Db.Exec('INSERT OR REPLACE INTO main.meta (dir, key, value) SELECT :dir, key, value' +
@@ -1207,8 +1281,11 @@ begin
     if FileExists(FN + X) then SysUtils.DeleteFile(FN + X);
 end;
 
-{ Key's .otb folder, if it has something older or (central) anything at all }
-procedure MigrateDir(const Key: string);
+procedure NoteBackgroundMove(const Folder: string); forward;
+
+{ Key's .otb folder, if it has something older or (central) anything at all;
+  Background: on another thread (see MigrateRemembered) }
+procedure MigrateDir(const Key: string; Background: Boolean = False);
 var
   Folder, Old, Local, Inc_, F: string;
   Db: TCtxDb;
@@ -1224,20 +1301,28 @@ begin
     LeaveCriticalSection(CtxLock);
   end;
   Folder := IncludeTrailingPathDelimiter(Key) + ContextDirName;
+  // a folder on a drive that is gone can take a while to answer
+  SplashDetail(Key);
   if not DirectoryExists(Folder) then Exit;
   Old := Folder + PathDelim + LegacyDbName;
   Local := Folder + PathDelim + ContextDbName;
   Inc_ := Folder + PathDelim + 'includes';
   if not FileExists(Old) and not FileExists(Inc_) and not (Central and FileExists(Local)) then
     Exit;
+  if Background then NoteBackgroundMove(Folder);
+  if FileExists(Old) then
+    SplashDetail(Format('Moving %s (%s; a big one takes a while)', [Old, Format('%.0n MB', [FileSizeUtf8(Old) / 1048576])]))
+  else
+    SplashDetail('Moving ' + Folder);
   try
     if Central then Db := OpenDbFile(CentralDbFile) else Db := OpenDbFile(Local);
     if Db = nil then Exit;
+    Db.KeepSplashAlive;
     try
       if not ForDir(Db, Key, True) then Exit;
-      if FileExists(Old) then ImportInto(Db, Old, Inc_)
-      else ImportInto(Db, '', Inc_);
-      if Central and FileExists(Local) then ImportInto(Db, Local, '');
+      if FileExists(Old) then ImportInto(Db, Old, Inc_, Background)
+      else ImportInto(Db, '', Inc_, Background);
+      if Central and FileExists(Local) then ImportInto(Db, Local, '', Background);
     finally
       Db.Free;
     end;
@@ -1279,7 +1364,7 @@ begin
   until False;
 end;
 
-procedure MigrateRemembered;
+procedure MigrateRemembered(Background: Boolean);
 var
   L: TStringList;
   I: Integer;
@@ -1295,17 +1380,100 @@ begin
     end;
     for I := 0 to L.Count - 1 do
     begin
+      if Background and MigrateStop then Break;
       S := L[I];
       if ExtractFileName(S) = TagSourceMark then
-        MigrateDir(DirKey(ExtractFileDir(S)))
+        MigrateDir(DirKey(ExtractFileDir(S)), Background)
       // <dir>/.otb/context.db, as older otbs wrote it
       else if (ExtractFileName(S) = LegacyDbName) and
         (ExtractFileName(ExtractFileDir(S)) = ContextDirName) then
-        MigrateDir(DirKey(ExtractFileDir(ExtractFileDir(S))));
+        MigrateDir(DirKey(ExtractFileDir(ExtractFileDir(S))), Background);
     end;
   finally
     L.Free;
   end;
+end;
+
+type
+  TMigrateThread = class(TThread)
+  private
+    FMoving: string;    // the folder being moved ('' when done); CtxLock
+    FMovedAny: Boolean;
+    procedure ShowMoving;
+    procedure ShowDone;
+  protected
+    procedure Execute; override;
+  end;
+
+var
+  BgMigrate: TMigrateThread = nil;
+
+procedure TMigrateThread.Execute;
+begin
+  try
+    MigrateRemembered(True);
+  except
+  end;
+  if not MigrateStop then Queue(@ShowDone);
+end;
+
+procedure TMigrateThread.ShowMoving;
+var
+  F: string;
+begin
+  EnterCriticalSection(CtxLock);
+  try
+    F := FMoving;
+  finally
+    LeaveCriticalSection(CtxLock);
+  end;
+  if F <> '' then
+    MainForm.ShowMsg('Moving ' + F + ' into ' + CentralDbFile +
+      ' in the background (a big tree''s tags take a while)...');
+end;
+
+procedure TMigrateThread.ShowDone;
+var
+  Dirs: TStringArray;
+begin
+  if not FMovedAny then Exit;
+  Dirs := TakeMigrated;
+  if Assigned(OnMovedInBackground) then OnMovedInBackground(Dirs);
+  MainForm.ShowMsg(Format('Done moving .otb folders into %s in the background (%d moved; Messages tab).',
+    [CentralDbFile, Length(Dirs)]));
+end;
+
+procedure NoteBackgroundMove(const Folder: string);
+begin
+  if (BgMigrate = nil) or (TThread.CurrentThread <> BgMigrate) then Exit;
+  EnterCriticalSection(CtxLock);
+  try
+    BgMigrate.FMoving := Folder;
+    BgMigrate.FMovedAny := True;
+  finally
+    LeaveCriticalSection(CtxLock);
+  end;
+  TThread.Queue(BgMigrate, @BgMigrate.ShowMoving);
+end;
+
+procedure MigrateRememberedInBackground;
+begin
+  if not ContextEnabled or not UsingCentral then Exit;
+  StopBackgroundMigration;
+  MigrateStop := False;
+  BgMigrate := TMigrateThread.Create(True);
+  BgMigrate.FreeOnTerminate := False;
+  BgMigrate.Start;
+end;
+
+procedure StopBackgroundMigration;
+begin
+  if BgMigrate = nil then Exit;
+  MigrateStop := True;
+  BgMigrate.WaitFor;
+  TThread.RemoveQueuedEvents(BgMigrate);
+  FreeAndNil(BgMigrate);
+  MigrateStop := False;
 end;
 
 function TakeMigrated: TStringArray;
@@ -1335,10 +1503,12 @@ begin
     LeaveCriticalSection(CtxLock);
   end;
   InterLockedIncrement(ContextEpoch);
-  if Central and ContextEnabled then
+  if not Central then StopBackgroundMigration
+  else if ContextEnabled then
   begin
+    // the start directory's context is in use: at once
     MigrateLegacyAbove(SessionDir);
-    MigrateRemembered;
+    MigrateRememberedInBackground;
   end;
 end;
 
@@ -2367,6 +2537,7 @@ begin
     for I := 0 to Paths.Count - 1 do
     begin
       FN := SessionFile(Paths[I]);
+      SplashDetail(Format('%s (%d of %d)', [FN, I + 1, Paths.Count]));
       if FileExists(FN) then
       try
         MainForm.OpenBuffer(FN);

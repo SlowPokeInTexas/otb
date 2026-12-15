@@ -334,11 +334,14 @@ begin
     end;
     if R = mrYes then
     begin
+      MainForm.ShowMsg('Moving this directory''s context into ' + CentralDbFile + '...');
+      MainForm.PumpMessages;
+      // this directory's at once; the other directories' in the background
       SetStore(True);
       Dirs := TakeMigrated;
       LogMoved(Dirs);
-      MainForm.ShowMsg(Format('Context is kept in %s now; %d .otb folder(s) moved in (Messages tab).',
-        [CentralDbFile, Length(Dirs)]));
+      MainForm.ShowMsg(Format('Context is kept in %s now; %d .otb folder(s) moved in (Messages tab), ' +
+        'the other directories'' in the background.', [CentralDbFile, Length(Dirs)]));
     end
     else if R = mrNo then
     begin
@@ -367,5 +370,8 @@ begin
   Dirs := TakeMigrated;
   if Length(Dirs) > 0 then LogMoved(Dirs);
 end;
+
+initialization
+  OnMovedInBackground := @LogMoved;
 
 end.

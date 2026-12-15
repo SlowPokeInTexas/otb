@@ -14,7 +14,7 @@ uses
   detach,     // gives a terminal back at once: must come before Interfaces
   Interfaces, // this includes the LCL widgetset
   Forms, main, editorframe, buffers, winlayout, luahost, luaapi, lua54,
-  keynames, largefile;
+  keynames, largefile, splash;
 
 { Lazarus lists every project unit above; the ones nothing here refers to
   are used by other units anyway. (After the uses clause: compiling those
@@ -31,6 +31,8 @@ begin
   Application.MainFormOnTaskbar:=True;
   {$POP}
   Application.Initialize;
+  // up at once, so a slow start is not a blank wait (main.pas names each step)
+  ShowSplash;
   Application.CreateForm(TMainForm, MainForm);
   Application.Run;
 end.
