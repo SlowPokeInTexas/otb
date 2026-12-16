@@ -1,7 +1,28 @@
 # OTB — a Brief-style editor
 
+## An important note about release 0.0.1.21
+So I got the "clever" idea to make the default behaviour of otb to use a centralized
+tag and configuration file. I did this to stop making .otb directories in whatever sub-directory
+you opened the code in. The first time you open otb in 0.0.1.21 if you've opened other project
+directories, it might take a *long* time before you see anything because it's consolidating all
+tags from all directories you've opened into one (!!!). This took like 90 seconds on my 9950X on
+Fedora. Needless to say this was a horrible idea.
+
+In 0.0.1.24 I corrected it in a few ways. First of all I throw up a splash screen that at least lets
+you know something is happening when some long (not-very-well-thought-out in this case) process is
+slowing down opening the editor. (sorry about that).
+
+A coupe of more changes might actually be more important (again related to the local or centralized configuration storage location)
+- If one does choose a centralized repo that requires a bunch of scanning of other directories,
+	it does the primary scan first in the foreground, while generating tags for other directories in the background
+- otb now asks you which you can prefer to store the configuration db, local or centralized. I highly suggest local.
+    You can change this by navigating to File->Settings->All Settings->Files->Where to kep context menu item.
+
+
 ## Disclaimer: This is pre-alpha. There's a lot of stuff that doesn't work or is quirky.
 I expect that to gradually improve over time.
+
+
 
 A multi-window text editor that mimics the behaviour and default keystrokes of
 the Brief editor, with a Multi-Edit style menu. It is written in Free Pascal and
