@@ -18,7 +18,7 @@ A coupe of more changes might actually be more important (again related to the l
 - otb now asks you which you can prefer to store the configuration db, local or centralized. I highly suggest local.
     You can change this by navigating to File->Settings->All Settings->Files->Where to kep context menu item.
 
-# TL;DR Please use 0.0.1.24 and avoid *.21, and just to be safe because I can't remember what I changed, *.22 and *.23 as well.
+### TL;DR Please use 0.0.1.24 and avoid *.21, and just to be safe because I can't remember what I changed, *.22 and *.23 as well.
 
 ## Disclaimer: This is pre-alpha. There's a lot of stuff that doesn't work or is quirky.
 I expect that to gradually improve over time.
