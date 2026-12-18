@@ -249,8 +249,9 @@ type
     { runs a command as if it was chosen from the menu (once the current
       command or script is done) }
     procedure QueueMenuCommand(const ACmd: string);
+    { ShowBuffers: an open dialog also lists the open buffers (splitting) }
     function FileDialog(SaveMode, MustExist: Boolean; const ATitle, AFileName: string;
-      out FileName: string): Boolean;
+      out FileName: string; ShowBuffers: Boolean = False): Boolean;
     function RunCommand(const ACmd: string): Boolean;
     function RunKey(const KeyName: string): Boolean;
     procedure Bind(const KeySpec, Command: string);
@@ -388,7 +389,7 @@ uses
   {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF} welcome, ctxnotice, diagnostics, luaapi, appearance, about, lsp, commands, defaults, edcore, cmdbrief, cmdextra, cmdtools, cmddlg,
   cmdemul, keymaps, cmdmdi, cmdfold, context, plugins, languages, folding,
   projpane, gutter, msgpane, outline, filewatch, instance, openfiles, taggen, tagfresh, settings, bracenav,
-  extdeps, bigfold, viewtabs, viewcmds, splash, searchrace, SynEditTypes{$IFDEF LCLGTK2}, gtk2{$ENDIF};
+  extdeps, bigfold, viewtabs, viewcmds, splash, searchrace, SynEditTypes, filedlgx{$IFDEF LCLGTK2}, gtk2{$ENDIF};
 
 { again: compiling the units above can reset it (a uses cycle) }
 {$WARN 5024 OFF}
@@ -2166,10 +2167,13 @@ end;
   is on the clipboard is used as the starting point. In keystroke macros the
   chosen name is recorded and replayed like a prompt answer. }
 function TMainForm.FileDialog(SaveMode, MustExist: Boolean; const ATitle,
-  AFileName: string; out FileName: string): Boolean;
+  AFileName: string; out FileName: string; ShowBuffers: Boolean): Boolean;
 var
   D: TOpenDialog;
   Start: string;
+  X: TFileDialogExtras;
+  Names: TStringList;
+  I: Integer;
 begin
   FileName := '';
   if FPlaying then
@@ -2182,6 +2186,7 @@ begin
     NextEntry('P', FileName);
     Exit(True);
   end;
+  X := nil;
   if SaveMode then
     D := TSaveDialog.Create(nil)
   else
@@ -2206,10 +2211,32 @@ begin
       D.InitialDir := ExtractFilePath(Start);
       D.FileName := ExtractFileName(Start);
     end;
+    // open dialogs: a Path box for a pasted path, and when splitting the
+    // open buffers under the file area (filedlgx)
+    if not SaveMode then
+    begin
+      X := TFileDialogExtras.Create;
+      Names := nil;
+      if ShowBuffers then
+      begin
+        Names := TStringList.Create;
+        for I := 0 to FBuffers.Count - 1 do
+          if FBuffers[I].FileName <> '' then Names.Add(FBuffers[I].FileName);
+      end;
+      X.Attach(D, MustExist, Names);
+      Names.Free;
+    end;
     Result := D.Execute;
-    if Result then FileName := D.FileName;
+    if Result then
+      FileName := D.FileName
+    else if (X <> nil) and (X.Chosen <> '') then
+    begin
+      FileName := X.Chosen;
+      Result := True;
+    end;
   finally
     D.Free;
+    X.Free;
     FocusActive;
   end;
   if FRecording then

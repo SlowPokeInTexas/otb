@@ -89,12 +89,12 @@ begin
 end;
 
 { asks for a file to show; False (B = nil) when the dialog is cancelled }
-function AskFile(const ATitle: string; out B: TBuffer): Boolean;
+function AskFile(const ATitle: string; out B: TBuffer; ShowBuffers: Boolean = False): Boolean;
 var
   Name: string;
 begin
   B := nil;
-  Result := MainForm.FileDialog(False, False, ATitle, '', Name);
+  Result := MainForm.FileDialog(False, False, ATitle, '', Name, ShowBuffers);
   if Result then
     B := MainForm.OpenBuffer(Name);
 end;
@@ -271,7 +271,7 @@ begin
     Exit;
   end;
   try
-    AskFile('Split Window: file for the new tile (Cancel splits the same file)', B);
+    AskFile('Split Window: file for the new tile (Cancel splits the same file)', B, True);
   except
     on E: Exception do
     begin

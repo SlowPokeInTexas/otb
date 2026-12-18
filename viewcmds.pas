@@ -179,8 +179,9 @@ procedure CmdWindowNew;
 var
   Name, M: string;
 begin
+  // a split in Brief mode: the open buffers are offered too
   if not MainForm.FileDialog(False, False, 'New Window: file to show (Cancel shows the current file)',
-    '', Name) then Name := '';
+    '', Name, not MainForm.Mdi) then Name := '';
   try
     if NewEditorWindow(Name, dirRight, M) = nil then
       Err(M)
