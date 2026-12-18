@@ -729,7 +729,7 @@ begin
   end;
 end;
 
-procedure JumpTo(const L: TLoc; Utf8: Boolean);
+procedure JumpToJump(const L: TLoc; Utf8: Boolean);
 var
   B: TBuffer;
   Col: Integer;
@@ -750,6 +750,17 @@ begin
   Ed.EnsureCursorPosVisible;
   // the name it arrived at glows, then fades
   FlashWordAt(Ed, Ed.CaretY, Col);
+end;
+
+{ a jump: centred when it lands off screen (edcore.BeginJump) }
+procedure JumpTo(const L: TLoc; Utf8: Boolean);
+begin
+  BeginJump;
+  try
+    JumpToJump(L, Utf8);
+  finally
+    EndJump;
+  end;
 end;
 
 function RelName(const FileName, Root: string): string;

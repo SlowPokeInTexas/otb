@@ -3410,7 +3410,7 @@ begin
   if OutlineView <> nil then OutlineView.Refresh;
 end;
 
-procedure CmdOutlineGoto;
+procedure CmdOutlineGotoJump;
 var
   B: TBuffer;
 begin
@@ -3433,6 +3433,17 @@ begin
   end;
   if OutlineLine <= 0 then Exit;
   MoveTo(OutlineLine, 1);
+end;
+
+{ a jump: centred when it lands off screen (edcore.BeginJump) }
+procedure CmdOutlineGoto;
+begin
+  BeginJump;
+  try
+    CmdOutlineGotoJump;
+  finally
+    EndJump;
+  end;
 end;
 
 procedure CmdOutlineMode;

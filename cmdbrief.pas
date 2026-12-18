@@ -671,7 +671,12 @@ begin
     Err('Invalid line number.');
     Exit;
   end;
-  MoveTo(N, 1);
+  BeginJump;
+  try
+    MoveTo(N, 1);
+  finally
+    EndJump;
+  end;
   Msg('');
 end;
 

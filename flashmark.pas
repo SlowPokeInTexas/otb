@@ -25,8 +25,8 @@ uses
 const
   FlashColor = TColor($0060FF);   // RGB(255, 96, 0): fiery orange
   FlashMs = 5000;
-  FlashBackMs = 1800;               // the background pulsing lasts this long
-  FlashPulses = 3;                  // pulses of the background in that time
+  FlashBackMs = 5000;               // the background pulsing lasts this long
+  FlashPulses = 8;                  // pulses of the background in that time
   FlashBackMaxAlpha = 120;          // background's peak weight (of 255)
 
 { Line: the editor's line (1-based); Col: a logical (byte) column, 1-based }

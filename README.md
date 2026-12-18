@@ -1,7 +1,8 @@
 # OTB — a Brief-style editor
 
 ## 0.0.1.25 Fixes the occasionally slow searches. Again it was me trying to fix finding text in large files- I had it use the tags if available.
-	I now start two searches, one using raw text and the other using a tag, and whichever one wins, that's what we go with.
+I now start two searches, one using raw text and the other using a tag, and whichever one wins, that's what we go with.
+Oh and there's also a slight change to
 
 ***
 ## An important note about release 0.0.1.21

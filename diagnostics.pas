@@ -793,7 +793,7 @@ end;
 
 { ---- commands ---- }
 
-function GotoProblem(Forward: Boolean): Boolean;
+function GotoProblemJump(Forward: Boolean): Boolean;
 var
   B: TBuffer;
   BD: TBufferDiags;
@@ -844,6 +844,17 @@ begin
   LastText := BD.Items[Best].Text;
   Msg(BD.Items[Best].Text);
   Result := True;
+end;
+
+{ a jump: centred when it lands off screen (edcore.BeginJump) }
+function GotoProblem(Forward: Boolean): Boolean;
+begin
+  BeginJump;
+  try
+    Result := GotoProblemJump(Forward);
+  finally
+    EndJump;
+  end;
 end;
 
 procedure CmdNextProblem;

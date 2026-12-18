@@ -69,6 +69,16 @@ procedure FailFmt(const Fmt: string; const Args: array of const);
 function CurLine: Int64;
 function CurCol: Integer;
 procedure MoveTo(Line: Int64; Col: Integer = 0);   // Col <= 0 keeps the column
+{ a jump (a find, a tag, a bookmark, go to line...) between BeginJump and
+  EndJump: when it lands off the screen as it was (the window had to scroll,
+  or it went to another file or window), the caret's line ends up in the
+  middle of the window. Nested jumps count once (the outermost). Ordinary
+  caret moves (MoveTo alone) still scroll only as far as they must. }
+procedure BeginJump;
+procedure EndJump;
+{ the caret's line to the middle of the window (folded lines count as the
+  screen shows them) }
+procedure CenterCaret;
 function LineCount: Int64;
 function HasLine(N: Int64): Boolean;
 function LineText(N: Int64): string;               // '' when out of range
@@ -304,6 +314,53 @@ begin
   MainForm.EnsureLargeWindow(Frm, Line, True);
   Ed.CaretXY := Point(Max(1, Col), A2W(Line));
   Ed.EnsureCursorPosVisible;
+end;
+
+type
+  { TopView (the top row as the screen counts rows, folds closed) is protected }
+  TSynEditView = class(TSynEdit);
+
+var
+  JumpDepth: Integer = 0;
+  JumpFrame: TObject = nil;
+  JumpBuf: TObject = nil;
+  JumpTop: Integer = 0;
+
+procedure BeginJump;
+begin
+  if JumpDepth = 0 then
+  begin
+    JumpFrame := Frm;
+    JumpBuf := nil;
+    JumpTop := 0;
+    if Frm <> nil then
+    begin
+      JumpBuf := Frm.Buffer;
+      JumpTop := Ed.TopLine;
+    end;
+  end;
+  Inc(JumpDepth);
+end;
+
+procedure EndJump;
+begin
+  if JumpDepth > 0 then Dec(JumpDepth);
+  if (JumpDepth > 0) or (Frm = nil) then Exit;
+  if (Frm <> JumpFrame) or (Frm.Buffer <> JumpBuf) or (Ed.TopLine <> JumpTop) then
+    CenterCaret;
+end;
+
+procedure CenterCaret;
+var
+  Row, Half: Integer;
+begin
+  if (Frm = nil) or (Ed.LinesInWindow < 3) then Exit;
+  Half := Ed.LinesInWindow div 2;
+  {$WARN SYMBOL_DEPRECATED OFF}
+  Row := Ed.RowToScreenRow(Ed.CaretY);   // 0: the top row of the window
+  {$WARN SYMBOL_DEPRECATED ON}
+  if Row = Half then Exit;
+  TSynEditView(Ed).TopView := Max(1, TSynEditView(Ed).TopView + Row - Half);
 end;
 
 function LineCount: Int64;
@@ -886,6 +943,8 @@ var
 begin
   Len := 0;
   Found := '';
+  BeginJump;
+  try
   Opts := SynOpts(O);
   Start := Ed.LogicalCaretXY;
   if Start.Y > Ed.Lines.Count then Start.Y := Max(1, Ed.Lines.Count);
@@ -933,6 +992,9 @@ begin
     Ed.EnsureCursorPosVisible;
     Len := Ed.LogicalToPhysicalPos(FE).X - Ed.LogicalToPhysicalPos(FB).X;
     Found := NormNL(Ed.TextBetweenPoints[FB, FE]);
+  end;
+  finally
+    EndJump;
   end;
 end;
 
@@ -1070,8 +1132,13 @@ begin
     N := Length(PosStack);
     SetLength(PosStack, N + 1);
     PosStack[N] := Here;
-    MainForm.ShowBufferInActive(B);
-    MoveTo(P.Line, P.Col);
+    BeginJump;
+    try
+      MainForm.ShowBufferInActive(B);
+      MoveTo(P.Line, P.Col);
+    finally
+      EndJump;
+    end;
     Exit(True);
   end;
 end;
@@ -1094,8 +1161,13 @@ begin
     N := Length(ForwardStack);
     SetLength(ForwardStack, N + 1);
     ForwardStack[N] := HerePosition;
-    MainForm.ShowBufferInActive(B);
-    MoveTo(P.Line, P.Col);
+    BeginJump;
+    try
+      MainForm.ShowBufferInActive(B);
+      MoveTo(P.Line, P.Col);
+    finally
+      EndJump;
+    end;
     Exit(True);
   end;
 end;

@@ -214,7 +214,7 @@ begin
   PlaceBookmark(Name, CurBuffer, CurLine, CurCol);
 end;
 
-function GotoBookmark(Name: Char): Boolean;
+function GotoBookmarkJump(Name: Char): Boolean;
 var
   Info: TBookmarkInfo;
 begin
@@ -231,6 +231,17 @@ begin
   MoveTo(Info.Line, Info.Col);
   Msg('');
   Result := True;
+end;
+
+{ a jump: centred when it lands off screen (edcore.BeginJump) }
+function GotoBookmark(Name: Char): Boolean;
+begin
+  BeginJump;
+  try
+    Result := GotoBookmarkJump(Name);
+  finally
+    EndJump;
+  end;
 end;
 
 function ClearBookmark(Name: Char): Boolean;

@@ -66,6 +66,7 @@ type
     function OpenAll: Integer;
     { goes to the current page's match I (0-based) }
     procedure GoHit(S: TFindSet; I: Integer);
+    procedure GoHitJump(S: TFindSet; I: Integer);
     { the current page as text: what was searched for, then file:line: text }
     procedure GetLines(List: TStrings);
     procedure FocusList;
@@ -302,7 +303,7 @@ begin
   UpdateEmpty;
 end;
 
-procedure TFindView.GoHit(S: TFindSet; I: Integer);
+procedure TFindView.GoHitJump(S: TFindSet; I: Integer);
 var
   H: TFindHit;
   B: TBuffer;
@@ -333,6 +334,17 @@ begin
     MoveTo(H.Line, Col);
   MainForm.ShowMsg(Format('%s:%d: %s', [ExtractFileName(H.FileName), H.Line, Trim(H.Text)]));
   MainForm.FocusActive;
+end;
+
+{ a jump: centred when it lands off screen (edcore.BeginJump) }
+procedure TFindView.GoHit(S: TFindSet; I: Integer);
+begin
+  BeginJump;
+  try
+    GoHitJump(S, I);
+  finally
+    EndJump;
+  end;
 end;
 
 procedure TFindView.GoNode(T: TTreeView);

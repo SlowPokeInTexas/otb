@@ -158,7 +158,7 @@ begin
   if Length(Defs) > 0 then Result := DefinitionLines(Defs, B.FileName, B.Master.Lines);
 end;
 
-procedure ShowDefinitionAt(const Pat: string; Line: Integer);
+procedure ShowDefinitionAtJump(const Pat: string; Line: Integer);
 var
   O: TSearchOptions;
 begin
@@ -173,6 +173,17 @@ begin
   // the tag's name is not as typed (a qualified name): only the line
   MoveTo(Line, 1);
   FlashNameOnLine(Ed, Ed.CaretY, TagTail(Pat));
+end;
+
+{ a jump: centred when it lands off screen (edcore.BeginJump) }
+procedure ShowDefinitionAt(const Pat: string; Line: Integer);
+begin
+  BeginJump;
+  try
+    ShowDefinitionAtJump(Pat, Line);
+  finally
+    EndJump;
+  end;
 end;
 
 function PickDefinition(const A: TLineArray; Cur: Integer; Backward: Boolean): Integer;

@@ -212,7 +212,7 @@ begin
   Result := fhNone;
 end;
 
-function FindRacing(const Pat: string; Backward: Boolean): TFindHow;
+function FindRacingJump(const Pat: string; Backward: Boolean): TFindHow;
 var
   B: TBuffer;
   Files: TStringArray;
@@ -322,6 +322,17 @@ begin
       FlashSelection(Ed);
       Result := fhText;
     end;
+  end;
+end;
+
+{ a jump: centred when it lands off screen (edcore.BeginJump) }
+function FindRacing(const Pat: string; Backward: Boolean): TFindHow;
+begin
+  BeginJump;
+  try
+    Result := FindRacingJump(Pat, Backward);
+  finally
+    EndJump;
   end;
 end;
 

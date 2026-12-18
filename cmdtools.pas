@@ -494,7 +494,7 @@ begin
   Frm.DropTransientSelection;
 end;
 
-procedure GotoTagEntry(const E: TTagEntry);
+procedure GotoTagEntryJump(const E: TTagEntry);
 var
   B: TBuffer;
   R: TTagResolver;
@@ -532,6 +532,17 @@ begin
     Msg(Format('%s: %s:%d', [E.Name, ExtractFileName(E.FileName), CurLine]))
   else
     Msg('Tag found, but its line has changed.');
+end;
+
+{ a jump: centred when it lands off screen (edcore.BeginJump) }
+procedure GotoTagEntry(const E: TTagEntry);
+begin
+  BeginJump;
+  try
+    GotoTagEntryJump(E);
+  finally
+    EndJump;
+  end;
 end;
 
 { the text of a file not open here that is too big to preview is not read }

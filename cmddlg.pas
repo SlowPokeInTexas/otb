@@ -309,7 +309,12 @@ begin
     D.AddButton('Cancel', 'cancel');
     if D.Execute = '' then Exit;
     if not TryStrToInt64(Trim(D['line']), N) then Fail('Invalid line number.');
-    MoveTo(N, Max(1, D.Int('col', 1)));
+    BeginJump;
+    try
+      MoveTo(N, Max(1, D.Int('col', 1)));
+    finally
+      EndJump;
+    end;
     Msg('');
   finally
     D.Free;
