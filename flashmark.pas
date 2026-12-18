@@ -33,6 +33,10 @@ const
 procedure FlashWordAt(E: TSynEdit; Line, Col: Integer);
 { the same, for a name known to be on Line (the first whole-word match) }
 procedure FlashNameOnLine(E: TSynEdit; Line: Integer; const Name: string);
+{ logical columns StartCol up to (not including) EndCol of Line }
+procedure FlashRange(E: TSynEdit; Line, StartCol, EndCol: Integer);
+{ what is selected (a search's match): its first line, if it spans more }
+procedure FlashSelection(E: TSynEdit);
 
 implementation
 
@@ -76,6 +80,9 @@ begin
   inherited Create(ASynEdit);
   MarkupInfo.Clear;
   MarkupInfo.Foreground := FlashColor;
+  // above the selection: a search selects the match it flashes
+  MarkupInfo.ForePriority := 100000;
+  MarkupInfo.BackPriority := 100000;
   FTimer := TTimer.Create(nil);
   FTimer.Enabled := False;
   FTimer.Interval := 40;
@@ -209,6 +216,24 @@ begin
   B := A;
   while (B <= Length(S)) and IsWordByte(S[B]) do Inc(B);
   MarkupOf(E).Start(Line, A, B);
+end;
+
+procedure FlashRange(E: TSynEdit; Line, StartCol, EndCol: Integer);
+begin
+  if (E = nil) or (Line < 1) or (Line > E.Lines.Count) or (EndCol <= StartCol) then Exit;
+  MarkupOf(E).Start(Line, StartCol, EndCol);
+end;
+
+procedure FlashSelection(E: TSynEdit);
+var
+  B, F: TPoint;
+begin
+  if (E = nil) or not E.SelAvail then Exit;
+  B := E.BlockBegin;
+  F := E.BlockEnd;
+  if (B.Y < 1) or (B.Y > E.Lines.Count) then Exit;
+  if F.Y <> B.Y then F.X := Length(E.Lines[B.Y - 1]) + 1;
+  FlashRange(E, B.Y, B.X, F.X);
 end;
 
 procedure FlashNameOnLine(E: TSynEdit; Line: Integer; const Name: string);

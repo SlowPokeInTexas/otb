@@ -134,6 +134,15 @@ begin
     'A marked block stays marked when the cursor moves away (Brief style).', 'selection mark');
   AddDialog('Editor/Text', 'layout_dialog', 'Layout dialog',
     'The Multi-Edit Layout dialog: the same settings, plus the ruler and insert mode for this window.');
+  Add('Search', 'search_case', 'Match case',
+    'Searches match upper and lower case exactly. Every search dialog changes it; the last ' +
+    'one used is kept for next time (the first search ignores case).',
+    'case sensitive ignore case find', ssSelf);
+  Add('Search', 'search_race', 'Race the tags against the text search',
+    'Find looks for a name in the text and in the tags (its definition in this file) at ' +
+    'once, in two threads, and goes to whichever finds it first. Off: the definition first, ' +
+    'then the text, one after the other.',
+    'tags tree-sitter definition threads speed find');
   Add('Editor/Gutter', 'line_numbers', 'Line numbers',
     'Show line numbers beside the text.', 'numbering');
   Add('Editor/Gutter', 'gutter', 'Gutter',

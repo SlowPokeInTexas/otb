@@ -64,6 +64,10 @@ type
     { 1-based byte index of the first (or last) match in S, 0 if none }
     function First(const S: string): Integer;
     function Last(const S: string): Integer;
+    { the first match at or after byte From; the last that ends at or before
+      byte Before (a backward search from a caret at Before) }
+    function FirstFrom(const S: string; From: Integer): Integer;
+    function LastBefore(const S: string; Before: Integer): Integer;
   end;
 
   { TLargeDoc }
@@ -266,14 +270,26 @@ begin
 end;
 
 function TLineMatcher.First(const S: string): Integer;
+begin
+  Result := FirstFrom(S, 1);
+end;
+
+function TLineMatcher.Last(const S: string): Integer;
+begin
+  Result := LastBefore(S, MaxInt);
+end;
+
+function TLineMatcher.FirstFrom(const S: string; From: Integer): Integer;
 var
   Hay: string;
-  From: Integer;
 begin
   Result := 0;
+  if From < 1 then From := 1;
+  if From > Length(S) + 1 then Exit;
   if FRegex then
   begin
-    if FRE.Exec(S) then
+    FRE.InputString := S;
+    if FRE.ExecPos(From) then
       repeat
         if WordOK(S, FRE.MatchPos[0], FRE.MatchLen[0]) then
           Exit(FRE.MatchPos[0]);
@@ -281,7 +297,6 @@ begin
     Exit;
   end;
   if FCase then Hay := S else Hay := LowerCase(S);
-  From := 1;
   repeat
     if FCase then
       Result := Pos(FPattern, Hay, From)
@@ -292,7 +307,7 @@ begin
   until False;
 end;
 
-function TLineMatcher.Last(const S: string): Integer;
+function TLineMatcher.LastBefore(const S: string; Before: Integer): Integer;
 var
   P: Integer;
   Hay: string;
@@ -302,7 +317,9 @@ begin
   begin
     if FRE.Exec(S) then
       repeat
-        if WordOK(S, FRE.MatchPos[0], FRE.MatchLen[0]) then
+        if FRE.MatchPos[0] >= Before then Break;
+        if (Int64(FRE.MatchPos[0]) + FRE.MatchLen[0] <= Before) and
+          WordOK(S, FRE.MatchPos[0], FRE.MatchLen[0]) then
           Result := FRE.MatchPos[0];
       until not FRE.ExecNext;
     Exit;
@@ -314,8 +331,9 @@ begin
       P := Pos(FPattern, Hay, P + 1)
     else
       P := Pos(FLowerPattern, Hay, P + 1);
-    if (P > 0) and WordOK(S, P, Length(FPattern)) then Result := P;
-  until P = 0;
+    if (P = 0) or (Int64(P) + Length(FPattern) > Before) then Break;
+    if WordOK(S, P, Length(FPattern)) then Result := P;
+  until False;
 end;
 
 { TLargeDoc }

@@ -50,7 +50,8 @@ procedure ConfirmAndClose(B: TBuffer; out Closed: Boolean);
 implementation
 
 uses
-  main, otbdlg, cmdmdi, folding, about, bookmarks, tagfirst, extdeps;
+  main, otbdlg, cmdmdi, folding, about, bookmarks, tagfirst, extdeps,
+  flashmark, searchrace;
 
 { ---------------- helpers ---------------- }
 
@@ -260,16 +261,24 @@ end;
 function Find(const Pat: string; Backward, Skip: Boolean): Boolean;
 begin
   Result := SearchSimple(Pat, DefaultSearchOptions(Backward, Skip));
+  if Result then FlashSelection(Ed);
   if Result then Msg('Search completed.') else Err('Pattern not found.');
 end;
 
+{ the text search and the tags' definition race (searchrace) }
 function FindOrDefinition(const Pat: string; Backward: Boolean): Boolean;
+var
+  How: TFindHow;
 begin
-  Result := FindDefinitionFirst(Pat, Backward);
-  if Result then
-    Msg(Format('Definition of %s (tags). Search Again finds where it is used.', [Pat]))
+  How := FindRacing(Pat, Backward);
+  case How of
+    fhDefinition:
+      Msg(Format('Definition of %s (tags). Search Again finds where it is used.', [Pat]));
+    fhText: Msg('Search completed.');
   else
-    Result := Find(Pat, Backward, False);
+    Err('Pattern not found.');
+  end;
+  Result := How <> fhNone;
 end;
 
 procedure PromptSearch(Backward: Boolean);

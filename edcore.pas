@@ -46,7 +46,7 @@ var
   SearchPattern: string = '';
   SearchBackward: Boolean = False;
   SearchRegex: Boolean = False;
-  SearchCase: Boolean = True;
+  SearchCase: Boolean = False;   // searchrace keeps the last one used
   SearchWord: Boolean = False;
   TranslatePattern: string = '';
   TranslateReplacement: string = '';

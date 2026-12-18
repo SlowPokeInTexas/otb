@@ -125,7 +125,7 @@ procedure RememberTagFile(const FileName: string);
 { definitions of exactly Name: from the first of Files that has any (All:
   from every one), else ignoring case and qualifiers }
 function LookupTags(const Files: TStringArray; const Name: string;
-  All: Boolean = False): TTagEntries;
+  All: Boolean = False; Cancel: PBoolean = nil): TTagEntries;
 { the best Max tags for what was typed, of Total. The first word is looked
   for in the names; other words in the names, scopes or file names; a word with
   a slash, or after @, only in the file names. Tags of CurFile come first
@@ -214,6 +214,7 @@ var
   Cache: array of TCached;
   Epoch: Integer;             // raised by ForgetTagIndex: older reloads lose
   Loaders: TList;             // TIndexLoader running or waiting to finish
+  Building: TStringList;      // sources LoadTagIndex is reading now (CacheLock)
 
 function FileKey(const FileName: string): string;
 begin
@@ -1016,7 +1017,7 @@ end;
 
 function LoadTagIndex(const FileName: string): ITagIndex;
 var
-  I, Old: Integer;
+  I, Old, MyEpoch: Integer;
   Size, Age: Int64;
   Stamp: string;
   Ix: TTagIndex;
@@ -1027,46 +1028,86 @@ begin
   Stamp := '';
   EnterCriticalSection(CacheLock);
   try
-    for I := 0 to High(Cache) do
-      if (Cache[I].FileName = FileName) and (Cache[I].Pinned > 0) then
-        Exit(Cache[I].Index);
-    if IsTagDb(FileName) then
-    begin
-      Stamp := TagStamp(FileName);
-      if Stamp = '' then Exit;
-    end
-    else
-    begin
-      Size := FileSizeUtf8(FileName);
-      Age := FileAgeUTF8(FileName);
-      if (Age < 0) or DirectoryExists(FileName) then Exit;
-    end;
-    Old := -1;
-    for I := 0 to High(Cache) do
-      if Cache[I].FileName = FileName then
+    repeat
+      for I := 0 to High(Cache) do
+        if (Cache[I].FileName = FileName) and (Cache[I].Pinned > 0) then
+          Exit(Cache[I].Index);
+      if IsTagDb(FileName) then
       begin
-        Old := I;
-        Result := Cache[I].Index;
-        if (Cache[I].Size = Size) and (Cache[I].Age = Age) and (Cache[I].Stamp = Stamp) then
-          Exit;
+        Stamp := TagStamp(FileName);
+        if Stamp = '' then Exit;
+      end
+      else
+      begin
+        Size := FileSizeUtf8(FileName);
+        Age := FileAgeUTF8(FileName);
+        if (Age < 0) or DirectoryExists(FileName) then Exit;
       end;
-    try
-      if not IsTagDb(FileName) and not LooksLikeTags(FileName) then Exit(nil);
-      Ix := TTagIndex.Create(FileName, TagSourceDir(FileName));
-    except
-      Exit;   // the old one, if any
-    end;
-    Result := Ix;
-    if Old >= 0 then Delete(Cache, Old, 1);
-    if Length(Cache) >= CacheMax then Delete(Cache, 0, 1);
-    SetLength(Cache, Length(Cache) + 1);
-    Cache[High(Cache)].FileName := FileName;
-    Cache[High(Cache)].Size := Size;
-    Cache[High(Cache)].Age := Age;
-    Cache[High(Cache)].Stamp := Ix.FStamp;
-    Cache[High(Cache)].Index := Result;
+      Result := nil;
+      for I := 0 to High(Cache) do
+        if Cache[I].FileName = FileName then
+        begin
+          Result := Cache[I].Index;
+          if (Cache[I].Size = Size) and (Cache[I].Age = Age) and (Cache[I].Stamp = Stamp) then
+            Exit;
+        end;
+      try
+        if not IsTagDb(FileName) and not LooksLikeTags(FileName) then Exit(nil);
+      except
+        Exit;   // the old one, if any
+      end;
+      if Building.IndexOf(FileName) < 0 then Break;
+      // another thread is reading this one: its index will do, once it is
+      // in; the lock stays free meanwhile
+      LeaveCriticalSection(CacheLock);
+      try
+        Sleep(5);
+      finally
+        EnterCriticalSection(CacheLock);
+      end;
+    until False;
+    Building.Add(FileName);
+    MyEpoch := Epoch;
   finally
     LeaveCriticalSection(CacheLock);
+  end;
+
+  // reading a big index takes a while: not under the lock, which the main
+  // thread needs for every tag stamp (a search, a tag jump) meanwhile
+  Ix := nil;
+  try
+    try
+      Ix := TTagIndex.Create(FileName, TagSourceDir(FileName));
+    except
+      Ix := nil;   // the old one, if any
+    end;
+  finally
+    EnterCriticalSection(CacheLock);
+    try
+      I := Building.IndexOf(FileName);
+      if I >= 0 then Building.Delete(I);
+      if Ix <> nil then
+      begin
+        Result := Ix;
+        // forgotten meanwhile (new tags): this one is not kept
+        if MyEpoch = Epoch then
+        begin
+          Old := -1;
+          for I := 0 to High(Cache) do
+            if Cache[I].FileName = FileName then Old := I;
+          if Old >= 0 then Delete(Cache, Old, 1);
+          if Length(Cache) >= CacheMax then Delete(Cache, 0, 1);
+          SetLength(Cache, Length(Cache) + 1);
+          Cache[High(Cache)].FileName := FileName;
+          Cache[High(Cache)].Size := Size;
+          Cache[High(Cache)].Age := Age;
+          Cache[High(Cache)].Stamp := Ix.FStamp;
+          Cache[High(Cache)].Index := Result;
+        end;
+      end;
+    finally
+      LeaveCriticalSection(CacheLock);
+    end;
   end;
 end;
 
@@ -1308,7 +1349,7 @@ begin
 end;
 
 function LookupTags(const Files: TStringArray; const Name: string;
-  All: Boolean): TTagEntries;
+  All: Boolean; Cancel: PBoolean): TTagEntries;
 var
   Ix: ITagIndex;
   Fresh: TTagIndexes;
@@ -1338,6 +1379,9 @@ begin
       if Ix = nil then Continue;
       Before := N;
       for I := 0 to Ix.Count - 1 do
+      begin
+        // a search that no longer wants the answer (searchrace)
+        if (I and 4095 = 0) and (Cancel <> nil) and Cancel^ then Exit(nil);
         if Ix.IsNamed(I, Name, Pass = 1) then
         begin
           // the old tags of a changed file are passed over
@@ -1347,6 +1391,7 @@ begin
               if Fresh[J].HasFile(Ix.FileOfId(Ix.FileIdOf(I))) then Shadowed := True;
           if not Shadowed then Add(Ix.Entry(I));
         end;
+      end;
       // from the first source that has any (with the changed files' tags)
       if (N > Before) and not All then Break;
     end;
@@ -1514,11 +1559,14 @@ begin
     T.Free;
   end;
   Loaders.Free;
+  // Building is not freed: a search's tag thread (searchrace) can still be
+  // reading an index at exit
 end;
 
 initialization
   InitCriticalSection(CacheLock);
   Loaders := TList.Create;
+  Building := TStringList.Create;
 
 finalization
   EndLoaders;

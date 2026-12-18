@@ -34,7 +34,7 @@ uses
   Classes, SysUtils, Math, Graphics, Dialogs, Clipbrd, StrUtils, LazFileUtils,
   SynEdit, SynEditTypes, SynEditKeyCmds, SynEditHighlighter, Menus, lua54, main, editorframe, buffers,
   winlayout, mdiwin, keynames, largefile, menubar, edcore, commands, cmdbrief, cmdextra, cmdtools,
-  keymaps, folding, cmdfold, context, languages, syntax, projpane, gutter, msgpane, outline, treesitter, appearance, lsp, bookmarks, filewatch, openfiles, tagindex, taggen, calcdlg, about, diagnostics, options, settings, tagfirst, tagfresh, viewtabs, viewcmds, includes, Forms, ComCtrls
+  keymaps, folding, cmdfold, context, languages, syntax, projpane, gutter, msgpane, outline, treesitter, appearance, lsp, bookmarks, filewatch, openfiles, tagindex, taggen, calcdlg, about, diagnostics, options, settings, tagfirst, searchrace, tagfresh, viewtabs, viewcmds, includes, Forms, ComCtrls
   {$IF laz_fullversion >= 4990000}, LazEditTextAttributes{$ENDIF};
 
 { again: compiling the units above can reset it (a uses cycle) }
@@ -270,20 +270,22 @@ var
 begin
   Pat := ArgStr(L, 1);
   Back := not ArgIsNil(L, 2) and ArgBool(L, 2);
-  if FindDefinitionFirst(Pat, Back) then
-  begin
-    PushBool(L, True);
-    PushStr(L, 'definition');
-  end
-  else if SearchSimple(Pat, DefaultSearchOptions(Back, False)) then
-  begin
-    PushBool(L, True);
-    PushStr(L, 'text');
-  end
+  case FindRacing(Pat, Back) of
+    fhDefinition:
+      begin
+        PushBool(L, True);
+        PushStr(L, 'definition');
+      end;
+    fhText:
+      begin
+        PushBool(L, True);
+        PushStr(L, 'text');
+      end;
   else
-  begin
-    PushBool(L, False);
-    lua_pushnil(L);
+    begin
+      PushBool(L, False);
+      lua_pushnil(L);
+    end;
   end;
   Result := 2;
 end;

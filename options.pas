@@ -38,7 +38,7 @@ implementation
 uses
   Math, StrUtils, main, editorframe, buffers, largefile, context, syntax, projpane,
   msgpane, outline, appearance, lsp, bookmarks, filewatch, openfiles, taggen,
-  diagnostics, mdtables;
+  diagnostics, mdtables, edcore, searchrace;
 
 function ParseColor(const S: string): TColor;
 var
@@ -80,11 +80,12 @@ begin
 end;
 
 const
-  BoolNames: array[0..20] of string = ('line_numbers', 'auto_indent',
+  BoolNames: array[0..22] of string = ('line_numbers', 'auto_indent',
     'tabs_to_spaces', 'dialogs', 'auto_reload', 'single_instance', 'context',
     'gutter', 'outline', 'problems', 'lsp', 'treesitter', 'auto_tags',
     'outline_tags', 'outline_files', 'message_pane', 'project_pane',
-    'fold_gutter', 'persistent_blocks', 'syntax', 'table_view');
+    'fold_gutter', 'persistent_blocks', 'syntax', 'table_view', 'search_case',
+    'search_race');
   IntNames: array[0..5] of string = ('font_size', 'tab_width', 'large_file_mb',
     'large_window_mb', 'right_margin', 'tag_threads');
   ColorNames: array[0..11] of string = ('bg', 'fg', 'sel_bg', 'sel_fg',
@@ -194,6 +195,8 @@ begin
     Result := FontSpecStr(GetUIFont(FontKindOf(N)))
   else if N = 'syntax' then Result := BoolValue(SyntaxEnabled)
   else if N = 'table_view' then Result := BoolValue(TableViewEnabled)
+  else if N = 'search_case' then Result := BoolValue(SearchCase)
+  else if N = 'search_race' then Result := BoolValue(RaceSearches)
   else if (Copy(N, 1, 4) = 'syn_') and TokenKindFromName(Copy(N, 5, MaxInt), TK) then
     Result := SyntaxStyleStr(SyntaxStyles[TK])
   else
@@ -318,6 +321,12 @@ begin
   else if (N = 'message_font') or (N = 'project_font') or (N = 'dialog_font') then
     SetUIFont(FontKindOf(N), ParseFontSpec(Value))
   else if N = 'syntax' then SyntaxEnabled := B
+  else if N = 'search_case' then
+  begin
+    SearchCase := B;
+    SaveSearchCase;
+  end
+  else if N = 'search_race' then RaceSearches := B
   else if N = 'table_view' then
   begin
     TableViewEnabled := B;

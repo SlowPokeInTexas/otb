@@ -388,7 +388,7 @@ uses
   {$IFDEF UNIX}BaseUnix, Unix,{$ENDIF} welcome, ctxnotice, diagnostics, luaapi, appearance, about, lsp, commands, defaults, edcore, cmdbrief, cmdextra, cmdtools, cmddlg,
   cmdemul, keymaps, cmdmdi, cmdfold, context, plugins, languages, folding,
   projpane, gutter, msgpane, outline, filewatch, instance, openfiles, taggen, tagfresh, settings, bracenav,
-  extdeps, bigfold, viewtabs, viewcmds, splash, SynEditTypes{$IFDEF LCLGTK2}, gtk2{$ENDIF};
+  extdeps, bigfold, viewtabs, viewcmds, splash, searchrace, SynEditTypes{$IFDEF LCLGTK2}, gtk2{$ENDIF};
 
 { again: compiling the units above can reset it (a uses cycle) }
 {$WARN 5024 OFF}
@@ -755,6 +755,7 @@ begin
   OnLanguagesChanged := nil;
   Application.RemoveOnShowHintHandler(@StatusBarShowHint);
   StopBackgroundMigration;
+  SaveSearchCase;
   DoneTags;
   DoneFileWatch;
   DoneOpenFiles;
@@ -828,6 +829,7 @@ begin
   LoadDefaultMenu;
   ResetDialogMap;
   LoadAppearance;      // colors.ini and fonts.ini, which init.lua can override
+  LoadSearchCase;      // the case the last search used (the first time only)
   LoadSettings;        // settings.ini (the Settings dialog's), which init.lua can override
   SetupScriptDirs;
   ShutdownPlugins(FLua);   // a reload: the old state's plugins go first

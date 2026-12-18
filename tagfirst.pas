@@ -30,6 +30,15 @@ function SymbolLike(const Pat: string): Boolean;
 { the definitions of Pat in the tags for NearFile (a file, or a directory with
   a trailing separator), with the search's case; nil: none, or Pat is not a name }
 function TagDefinitions(const Pat, NearFile: string): TTagEntries;
+{ the same in the tags Files, with the case MatchCase; reads no editor state,
+  so a thread can call it (searchrace). Cancel^ set: it gives up (nil) }
+function TagDefinitionsIn(const Files: TStringArray; const Pat: string;
+  MatchCase: Boolean; Cancel: PBoolean = nil): TTagEntries;
+{ the definition line to go to from line Cur, of A (sorted), wrapping; 0 when
+  there is none, or Cur is one (the uses are next then) }
+function PickDefinition(const A: TLineArray; Cur: Integer; Backward: Boolean): Integer;
+{ the caret to Pat on Line, shown as a search shows a match }
+procedure ShowDefinitionAt(const Pat: string; Line: Integer);
 { the lines (1-based, sorted, each once) Defs has in FileName, found in Lines
   (the file's text now) }
 function DefinitionLines(const Defs: TTagEntries; const FileName: string;
@@ -64,26 +73,32 @@ begin
     end;
 end;
 
-function SameName(const A, B: string): Boolean;
+function SameName(const A, B: string; MatchCase: Boolean): Boolean;
 begin
-  if SearchCase then Result := A = B else Result := SameText(A, B);
+  if MatchCase then Result := A = B else Result := SameText(A, B);
 end;
 
 function TagDefinitions(const Pat, NearFile: string): TTagEntries;
+begin
+  Result := nil;
+  if not SymbolLike(Pat) then Exit;
+  Result := TagDefinitionsIn(KnownTagFiles(NearFile), Pat, SearchCase);
+end;
+
+function TagDefinitionsIn(const Files: TStringArray; const Pat: string;
+  MatchCase: Boolean; Cancel: PBoolean): TTagEntries;
 var
-  Files: TStringArray;
   A: TTagEntries;
   I, N: Integer;
 begin
   Result := nil;
-  if not SymbolLike(Pat) then Exit;
-  Files := KnownTagFiles(NearFile);
   if Length(Files) = 0 then Exit;
-  A := LookupTags(Files, Pat, True);
+  A := LookupTags(Files, Pat, True, Cancel);
   SetLength(Result, Length(A));
   N := 0;
   for I := 0 to High(A) do
-    if SameName(A[I].Name, Pat) or SameName(TagTail(A[I].Name), TagTail(Pat)) then
+    if SameName(A[I].Name, Pat, MatchCase) or
+      SameName(TagTail(A[I].Name), TagTail(Pat), MatchCase) then
     begin
       Result[N] := A[I];
       Inc(N);
@@ -143,29 +158,29 @@ begin
   if Length(Defs) > 0 then Result := DefinitionLines(Defs, B.FileName, B.Master.Lines);
 end;
 
-{ the caret to Pat on Line, shown as a search shows a match }
-procedure ShowAt(const Pat: string; Line: Integer);
+procedure ShowDefinitionAt(const Pat: string; Line: Integer);
 var
   O: TSearchOptions;
 begin
   MoveTo(Line, 1);
   O := DefaultSearchOptions(False, False);
   O.Regex := False;
-  if SearchSimple(Pat, O) and (CurLine = Line) then Exit;
+  if SearchSimple(Pat, O) and (CurLine = Line) then
+  begin
+    FlashSelection(Ed);
+    Exit;
+  end;
   // the tag's name is not as typed (a qualified name): only the line
   MoveTo(Line, 1);
   FlashNameOnLine(Ed, Ed.CaretY, TagTail(Pat));
 end;
 
-function FindDefinitionFirst(const Pat: string; Backward: Boolean): Boolean;
+function PickDefinition(const A: TLineArray; Cur: Integer; Backward: Boolean): Integer;
 var
-  A: TLineArray;
-  I, Cur, L: Integer;
+  I, L: Integer;
 begin
-  Result := False;
-  A := LinesHere(Pat);
+  Result := 0;
   if Length(A) = 0 then Exit;
-  Cur := CurLine;
   for I := 0 to High(A) do
     if A[I] = Cur then Exit;   // at a definition: its uses are next
   if Backward then
@@ -188,8 +203,16 @@ begin
         Break;
       end;
   end;
-  ShowAt(Pat, L);
-  Result := True;
+  Result := L;
+end;
+
+function FindDefinitionFirst(const Pat: string; Backward: Boolean): Boolean;
+var
+  L: Integer;
+begin
+  L := PickDefinition(LinesHere(Pat), CurLine, Backward);
+  Result := L > 0;
+  if Result then ShowDefinitionAt(Pat, L);
 end;
 
 function DefinitionInFile(const Pat: string; out Line: Integer): Boolean;
